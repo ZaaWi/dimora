@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: home-keep
+  namespace: home-keep
+  labels:
+    app.kubernetes.io/name: home-keep
+    app.kubernetes.io/part-of: home-keep
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: home-keep.pi
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: home-keep
+                port:
+                  number: 8080

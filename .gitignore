@@ -1,0 +1,7 @@
+/bin/
+/web/dist/*
+!/web/dist/.gitkeep
+/web/node_modules/
+.env
+.env.*
+/.deploy/

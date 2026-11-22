@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: home-keep
+  namespace: home-keep
+  labels:
+    app.kubernetes.io/name: home-keep
+    app.kubernetes.io/part-of: home-keep
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: home-keep
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: home-keep
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: vaio-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: home-keep
+          image: docker.io/mhmdzawi/home-keep:local-abb1c63db66bb4f5
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - secretRef:
+                name: home-keep-secrets
+          env:
+            - name: BIND_HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "8080"
+            - name: PUBLIC_ORIGIN
+              value: http://home-keep.pi
+            - name: PERSONAL_ENABLED
+              value: "true"
+            - name: PERSONAL_ALLOW_INSECURE_HTTP
+              value: "true"
+            - name: IOT_API_URL
+              value: http://api-server.iot.svc.cluster.local:8080
+            - name: ALERT_HOSTS
+              value: home-keep.home-keep.svc.cluster.local:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 75
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              memory: 128Mi

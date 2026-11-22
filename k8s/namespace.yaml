@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: home-keep
+  labels:
+    homelab/database-access: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    app.kubernetes.io/part-of: home-keep

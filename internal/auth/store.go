@@ -1,0 +1,157 @@
+package auth
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	passwordCost = 12
+	sessionTTL   = 7 * 24 * time.Hour
+)
+
+var errCredentials = errors.New("invalid credentials")
+
+type Store struct {
+	pool      *pgxpool.Pool
+	dummyHash []byte
+	secret    []byte
+}
+
+func NewStore(pool *pgxpool.Pool, sessionSecret string) (*Store, error) {
+	dummy, err := bcrypt.GenerateFromPassword([]byte("home-keep unused dummy password"), passwordCost)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{pool: pool, dummyHash: dummy, secret: []byte(sessionSecret)}, nil
+}
+
+type Session struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Workspace Workspace `json:"workspace"`
+}
+
+func (s *Store) Register(ctx context.Context, username, password string) (Session, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if err != nil {
+		return Session{}, err
+	}
+	ws := Workspace{Kind: Personal, Username: username}
+	var session Session
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
+			username, hash).Scan(&ws.UserID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, "INSERT INTO workspaces (kind, owner_id) VALUES ('personal', $1) RETURNING id",
+			ws.UserID).Scan(&ws.ID); err != nil {
+			return err
+		}
+		var err error
+		session, err = s.issue(ctx, tx, ws)
+		return err
+	})
+	return session, err
+}
+
+// EnsureUser creates a user and Personal workspace if the username is free.
+// An existing account is left untouched, so restarts never reset a password.
+func (s *Store) EnsureUser(ctx context.Context, username, password string) (bool, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if err != nil {
+		return false, err
+	}
+	created := false
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var id string
+		err := tx.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ($1, $2)
+			ON CONFLICT (username) DO NOTHING RETURNING id`, username, hash).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		created = true
+		_, err = tx.Exec(ctx, "INSERT INTO workspaces (kind, owner_id) VALUES ('personal', $1)", id)
+		return err
+	})
+	return created, err
+}
+
+func (s *Store) Login(ctx context.Context, username, password string) (Session, error) {
+	ws := Workspace{Kind: Personal, Username: username}
+	var passwordHash []byte
+	err := s.pool.QueryRow(ctx, `SELECT u.id, u.password_hash, w.id
+		FROM users u JOIN workspaces w ON w.owner_id = u.id WHERE u.username = $1`, username).
+		Scan(&ws.UserID, &passwordHash, &ws.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password))
+		return Session{}, errCredentials
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	if bcrypt.CompareHashAndPassword(passwordHash, []byte(password)) != nil {
+		return Session{}, errCredentials
+	}
+	var session Session
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE expires_at <= now()"); err != nil {
+			return err
+		}
+		var err error
+		session, err = s.issue(ctx, tx, ws)
+		return err
+	})
+	return session, err
+}
+
+func (s *Store) issue(ctx context.Context, tx pgx.Tx, ws Workspace) (Session, error) {
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return Session{}, err
+	}
+	hash := s.sessionHash(sha256.Sum256(random[:]))
+	session := Session{Token: base64.RawURLEncoding.EncodeToString(random[:]), Workspace: ws}
+	err := tx.QueryRow(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at)
+		VALUES ($1, $2, now() + $3::integer * interval '1 second') RETURNING expires_at`,
+		hash, ws.UserID, int32(sessionTTL/time.Second)).Scan(&session.ExpiresAt)
+	return session, err
+}
+
+func (s *Store) sessionHash(hash [32]byte) []byte {
+	if len(s.secret) == 0 {
+		return hash[:]
+	}
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write(hash[:])
+	return mac.Sum(nil)
+}
+
+func (s *Store) Resolve(ctx context.Context, hash [32]byte) (Workspace, error) {
+	ws := Workspace{Kind: Personal}
+	// Accept existing SHA-256 session digests until those sessions expire.
+	err := s.pool.QueryRow(ctx, `SELECT w.id, u.id, u.username FROM sessions s
+		JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id
+		WHERE s.token_hash IN ($1, $2) AND s.expires_at > now()`, s.sessionHash(hash), hash[:]).Scan(&ws.ID, &ws.UserID, &ws.Username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workspace{}, errCredentials
+	}
+	return ws, err
+}
+
+func (s *Store) Revoke(ctx context.Context, hash [32]byte) error {
+	_, err := s.pool.Exec(ctx, "DELETE FROM sessions WHERE token_hash IN ($1, $2)", s.sessionHash(hash), hash[:])
+	return err
+}
