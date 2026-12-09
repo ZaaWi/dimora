@@ -5,4 +5,5 @@ metadata:
   labels:
     homelab/database-access: "true"
     pod-security.kubernetes.io/enforce: restricted
-    app.kubernetes.io/part-of: home-keep
+    app.kubernetes.io/part-of: dimora
+    app.kubernetes.io/managed-by: argocd

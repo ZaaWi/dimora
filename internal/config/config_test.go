@@ -90,3 +90,16 @@ func TestAdminAccountSettings(t *testing.T) {
 		t.Error("accepted an admin user without a password")
 	}
 }
+
+func TestPublicOriginAliasesMatchScheme(t *testing.T) {
+	t.Setenv("PUBLIC_ORIGIN", "https://dimora.pi")
+	t.Setenv("PUBLIC_ORIGIN_ALIASES", "https://home-keep.pi/")
+	cfg, err := Load()
+	if err != nil || len(cfg.PublicOriginAliases) != 1 || cfg.PublicOriginAliases[0].String() != "https://home-keep.pi" {
+		t.Fatalf("unexpected aliases: %v, %v", cfg.PublicOriginAliases, err)
+	}
+	t.Setenv("PUBLIC_ORIGIN_ALIASES", "http://home-keep.pi")
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted a public alias with a different scheme")
+	}
+}

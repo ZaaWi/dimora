@@ -29,7 +29,7 @@ func main() {
 	defer stop()
 
 	if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		slog.Error("Home Keep stopped", "error", err)
+		slog.Error("Dimora stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -62,7 +62,7 @@ func run(ctx context.Context) error {
 	climate := botany.NewClimateClient(cfg.IoTURL, redis)
 	handler := httpapi.New(httpapi.Options{
 		Build: build, PublicOrigin: cfg.PublicOrigin, PublicHost: cfg.PublicHost, CheckReady: pool.Ping,
-		Static: web.Dist(), AlertHosts: cfg.AlertHosts,
+		Static: web.Dist(), AlertHosts: cfg.AlertHosts, PublicOriginAliases: cfg.PublicOriginAliases,
 	}, auth.NewHandler(accounts, cfg.PersonalEnabled), botany.NewHandler(botany.NewStore(pool), climate),
 		inventory.NewHandler(inventory.NewStore(pool)), chores.NewHandler(chores.NewStore(pool)),
 		vitals.NewHandler(vitals.NewStore(pool)))
@@ -78,7 +78,7 @@ func run(ctx context.Context) error {
 	}
 	errs := make(chan error, 1)
 	go func() {
-		slog.Info("Home Keep listening", "address", cfg.ListenAddr, "build", build)
+		slog.Info("Dimora listening", "address", cfg.ListenAddr, "build", build)
 		errs <- server.ListenAndServe()
 	}()
 

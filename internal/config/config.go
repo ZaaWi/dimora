@@ -14,15 +14,16 @@ import (
 var adminUserPattern = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
 
 type Config struct {
-	ListenAddr      string
-	DatabaseURL     string
-	RedisAddr       string
-	RedisUser       string
-	RedisPassword   string
-	IoTURL          *url.URL
-	PublicOrigin    string
-	PublicHost      string
-	PersonalEnabled bool
+	ListenAddr          string
+	DatabaseURL         string
+	RedisAddr           string
+	RedisUser           string
+	RedisPassword       string
+	IoTURL              *url.URL
+	PublicOrigin        string
+	PublicHost          string
+	PublicOriginAliases []*url.URL
+	PersonalEnabled     bool
 	// AllowInsecureHTTP lets Personal mode run on a plain-HTTP LAN origin. Bearer
 	// tokens and passwords then travel unencrypted, so it must be chosen explicitly.
 	AllowInsecureHTTP bool
@@ -50,6 +51,14 @@ func Load() (Config, error) {
 	origin, err := httpURL("PUBLIC_ORIGIN", "http://localhost:"+port)
 	if err != nil {
 		return Config{}, err
+	}
+	aliases := []*url.URL{}
+	for _, raw := range splitList(os.Getenv("PUBLIC_ORIGIN_ALIASES")) {
+		alias, err := parseOrigin(raw)
+		if err != nil || alias.Scheme != origin.Scheme {
+			return Config{}, errors.New("PUBLIC_ORIGIN_ALIASES must contain origins with the same scheme as PUBLIC_ORIGIN")
+		}
+		aliases = append(aliases, alias)
 	}
 	personal, err := strconv.ParseBool(env("PERSONAL_ENABLED", "false"))
 	if err != nil {
@@ -87,15 +96,16 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		ListenAddr:      net.JoinHostPort(bindHost, port),
-		DatabaseURL:     dsn,
-		RedisAddr:       os.Getenv("REDIS_ADDR"),
-		RedisUser:       env("REDIS_USER", "home-keep"),
-		RedisPassword:   os.Getenv("REDIS_PASSWORD"),
-		IoTURL:          iotURL,
-		PublicOrigin:    origin.String(),
-		PublicHost:      origin.Host,
-		PersonalEnabled: personal,
+		ListenAddr:          net.JoinHostPort(bindHost, port),
+		DatabaseURL:         dsn,
+		RedisAddr:           os.Getenv("REDIS_ADDR"),
+		RedisUser:           env("REDIS_USER", "home-keep"),
+		RedisPassword:       os.Getenv("REDIS_PASSWORD"),
+		IoTURL:              iotURL,
+		PublicOrigin:        origin.String(),
+		PublicHost:          origin.Host,
+		PublicOriginAliases: aliases,
+		PersonalEnabled:     personal,
 
 		AllowInsecureHTTP: insecure,
 		AlertHosts:        splitList(os.Getenv("ALERT_HOSTS")),
@@ -146,10 +156,18 @@ func portEnv(key, fallback string) (string, error) {
 }
 
 func httpURL(key, fallback string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSuffix(env(key, fallback), "/"))
+	u, err := parseOrigin(env(key, fallback))
+	if err != nil {
+		return nil, fmt.Errorf("%s must be an HTTP(S) origin", key)
+	}
+	return u, nil
+}
+
+func parseOrigin(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSuffix(raw, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 		u.Path != "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("%s must be an HTTP(S) origin", key)
+		return nil, errors.New("invalid HTTP(S) origin")
 	}
 	return u, nil
 }

@@ -5,7 +5,8 @@ metadata:
   namespace: home-keep
   labels:
     app.kubernetes.io/name: home-keep
-    app.kubernetes.io/part-of: home-keep
+    app.kubernetes.io/part-of: dimora
+    app.kubernetes.io/managed-by: argocd
 spec:
   replicas: 1
   selector:
@@ -15,6 +16,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: home-keep
+        app.kubernetes.io/part-of: dimora
+        app.kubernetes.io/managed-by: argocd
     spec:
       automountServiceAccountToken: false
       nodeSelector:
@@ -28,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: home-keep
-          image: docker.io/mhmdzawi/home-keep:local-abb1c63db66bb4f5
+          image: docker.io/mhmdzawi/home-keep:20261209-dimora
           imagePullPolicy: Never
           securityContext:
             allowPrivilegeEscalation: false
@@ -44,6 +47,8 @@ spec:
             - name: PORT
               value: "8080"
             - name: PUBLIC_ORIGIN
+              value: http://dimora.pi
+            - name: PUBLIC_ORIGIN_ALIASES
               value: http://home-keep.pi
             - name: PERSONAL_ENABLED
               value: "true"

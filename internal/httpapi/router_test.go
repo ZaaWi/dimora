@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -149,6 +150,7 @@ func TestRouterHealthAndAPIBoundary(t *testing.T) {
 	dbDown := true
 	router := New(Options{
 		Build: "test", PublicOrigin: "https://home-keep.pi", PublicHost: "home-keep.pi",
+		PublicOriginAliases: []*url.URL{{Scheme: "https", Host: "dimora.pi"}},
 		CheckReady: func(context.Context) error {
 			if dbDown {
 				return errors.New("database down")
@@ -169,6 +171,10 @@ func TestRouterHealthAndAPIBoundary(t *testing.T) {
 		{"http://home-keep.pi/api/v1/workspace", "", "", 403},
 		{"http://home-keep.pi/api/v1/workspace", "", "https", 200},
 		{"https://home-keep.pi/api/v1/workspace", "https://home-keep.pi", "", 200},
+		{"https://dimora.pi/api/v1/workspace", "https://dimora.pi", "", 200},
+		{"https://dimora.pi/api/v1/workspace", "https://home-keep.pi", "", 403},
+		{"https://home-keep.pi/api/v1/workspace", "https://dimora.pi", "", 403},
+		{"http://dimora.pi/api/v1/workspace", "", "", 403},
 		{"https://home-keep.pi/api/v1/not-a-route", "", "", 404},
 	} {
 		req := httptest.NewRequest("GET", test.url, nil)

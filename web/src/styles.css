@@ -1,4 +1,4 @@
-/* Home Keep design system.
+/* Dimora design system.
    Layout uses Flexbox with margins first (Safari < 14.1 has no flex `gap`), and Grid only
    inside @supports so an iPad Mini on iOS 9 gets the flex layout and never a broken one.
    Motion is limited to transform and opacity at 160ms so it stays on the GPU. */

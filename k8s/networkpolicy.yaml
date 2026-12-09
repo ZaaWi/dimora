@@ -4,6 +4,8 @@ metadata:
   name: home-keep
   namespace: home-keep
   labels:
+    app.kubernetes.io/part-of: dimora
+    app.kubernetes.io/managed-by: argocd
     app.kubernetes.io/name: home-keep
 spec:
   podSelector:

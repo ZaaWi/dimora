@@ -5,12 +5,23 @@ metadata:
   namespace: home-keep
   labels:
     app.kubernetes.io/name: home-keep
-    app.kubernetes.io/part-of: home-keep
+    app.kubernetes.io/part-of: dimora
+    app.kubernetes.io/managed-by: argocd
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
 spec:
   ingressClassName: traefik
   rules:
+    - host: dimora.pi
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: home-keep
+                port:
+                  number: 8080
     - host: home-keep.pi
       http:
         paths:

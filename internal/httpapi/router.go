@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,10 +17,11 @@ import (
 )
 
 type Options struct {
-	Build        string
-	PublicOrigin string
-	PublicHost   string
-	CheckReady   func(context.Context) error
+	Build               string
+	PublicOrigin        string
+	PublicHost          string
+	PublicOriginAliases []*url.URL
+	CheckReady          func(context.Context) error
 	// Static is the built SPA; nil serves no web interface.
 	Static fs.FS
 	// AlertHosts are extra Host values accepted for GET /api/alerts, such as the
@@ -58,11 +60,22 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 	api.Handle("/api/v1/vitals/", workspaces)
 	api.HandleFunc("GET /api/alerts", tasks.Alerts)
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.EqualFold(r.Host, options.PublicHost) && !alertHost(r, options.AlertHosts) {
+		allowedOrigin := options.PublicOrigin
+		allowedHost := strings.EqualFold(r.Host, options.PublicHost) || alertHost(r, options.AlertHosts)
+		if !allowedHost {
+			for _, alias := range options.PublicOriginAliases {
+				if strings.EqualFold(r.Host, alias.Host) {
+					allowedOrigin = alias.String()
+					allowedHost = true
+					break
+				}
+			}
+		}
+		if !allowedHost {
 			httpx.Error(w, http.StatusMisdirectedRequest, "unexpected host")
 			return
 		}
-		if origin := r.Header.Get("Origin"); (origin != "" && origin != options.PublicOrigin) ||
+		if origin := r.Header.Get("Origin"); (origin != "" && origin != allowedOrigin) ||
 			len(r.Header.Values("Origin")) > 1 || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			httpx.Error(w, http.StatusForbidden, "cross-origin API requests are disabled")
 			return

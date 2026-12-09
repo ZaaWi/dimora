@@ -175,7 +175,7 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true">
             ⌂
           </span>
-          Home Keep
+          Dimora
         </div>
         <button className="btn sm" type="button" onClick={() => setSearchOpen(true)} aria-label="Quick search">
           Search<span className="kbd">{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</span>

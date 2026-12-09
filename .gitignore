@@ -5,3 +5,16 @@
 .env
 .env.*
 /.deploy/
+
+*.key
+*.pem
+*.p12
+*.pfx
+
+.envrc
+*.crt
+*secret*.yaml
+*secret*.yml
+*sealed*.yaml
+*sealed*.yml
+!*.example.yaml

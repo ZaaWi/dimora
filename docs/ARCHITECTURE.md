@@ -1,6 +1,6 @@
-# Home Keep architecture
+# Dimora architecture
 
-Home Keep is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores and Vitals through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
+Dimora is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores and Vitals through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
 
 ## Workspaces and authentication
 
@@ -11,7 +11,7 @@ Home Keep is a Go modular monolith for shared household organization and private
 | Valid `Authorization: Bearer <token>` | The session owner's Personal workspace |
 | `X-Workspace: personal` | The session owner's Personal workspace. A valid token is required. |
 
-Home mode grants read and write access to clients on the trusted LAN, including permitted in-cluster callers. Keep the Traefik route on the LAN perimeter. Home Keep validates the API host and browser origin against `PUBLIC_ORIGIN`. Anonymous clients can call the API directly from that trusted network.
+Home mode grants read and write access to clients on the trusted LAN, including permitted in-cluster callers. Keep the Traefik route on the LAN perimeter. Dimora validates the API host and browser origin against `PUBLIC_ORIGIN`. Anonymous clients can call the API directly from that trusted network.
 
 Personal mode supports self-registration, login, session inspection and logout. Registration transactionally creates a user, their Personal workspace and their first session. PostgreSQL stores bcrypt password hashes and digests of random 256-bit session tokens. `SESSION_SECRET` keys the digests with HMAC-SHA-256 when configured. Sessions expire after seven days and logout revokes the supplied token. The auth handler bounds the number of concurrent password operations. Personal mode supports HTTP on loopback for local development. The LAN deployment explicitly sets `PERSONAL_ALLOW_INSECURE_HTTP=true` for its trusted LAN, where passwords and bearer tokens travel unencrypted. HTTPS deployments use an HTTPS public origin and Traefik's trusted forwarded scheme.
 
@@ -94,6 +94,6 @@ For a local server, provision an empty `home_keep` database owned by the `home_k
 
 The manifests target `vaio-server` and run the Go binary as UID and GID 65532 under restricted Pod Security. Build the `linux/amd64` image with Docker Buildx and import it into Vaio's K3s containerd before applying the manifest with its content-derived image tag. Apply `Secret/home-keep-secrets` directly to the cluster with `DATABASE_URL`, `SESSION_SECRET`, `HOME_KEEP_ADMIN_USER` and `HOME_KEEP_ADMIN_PASS`. PostgreSQL runs at `postgres.database.svc.cluster.local:5432`. The namespace carries `homelab/database-access: "true"`. NetworkPolicy admits Traefik, Signal Bot and LabOps on TCP 8080 and allows CoreDNS, PostgreSQL, Redis and the pi-mix API as egress peers. `ALERT_HOSTS` allows pollers to use the in-cluster service hostname for `/api/alerts`.
 
-The standard Traefik Ingress matches `home-keep.pi` on the `web` entrypoint. Resolve that hostname to `192.168.10.189` on LAN clients. For HTTPS, terminate TLS at Traefik using a certificate valid for `home-keep.pi`, set `PUBLIC_ORIGIN=https://home-keep.pi`, and remove the HTTP opt-in. The existing LabOps CA is name-constrained to `labops.pi`.
+The standard Traefik Ingress matches `dimora.pi` and `home-keep.pi` on the `web` entrypoint. Resolve both hostnames to `192.168.10.189` on LAN clients. For HTTPS, terminate TLS at Traefik using a certificate valid for both hosts, set `PUBLIC_ORIGIN=https://dimora.pi` and `PUBLIC_ORIGIN_ALIASES=https://home-keep.pi`, and remove the HTTP opt-in. The existing LabOps CA is name-constrained to `labops.pi`.
 
 The Dockerfile builds the React and TypeScript SPA and embeds it in the Go binary. The server revalidates the HTML shell and serves content-hashed assets with immutable cache headers. Chores publishes overdue recurring Home tasks through the Signal Bot polling contract. Vitals requires a Personal session.
