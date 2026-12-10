@@ -88,11 +88,12 @@ For a local server, provision an empty `home_keep` database owned by the `home_k
 | `SESSION_SECRET` | Optional session HMAC key, at least 32 bytes when set |
 | `HOME_KEEP_ADMIN_USER`, `HOME_KEEP_ADMIN_PASS` | Optional pair that creates a bootstrap account if its username is available |
 | `REDIS_ADDR`, `REDIS_USER`, `REDIS_PASSWORD` | Cache disabled, `home-keep`, unset password |
-| `IOT_API_URL` | `http://api-server.iot.svc.cluster.local:8080` |
+| `IOT_API_URL` | `http://api-server:8080` |
+| `ALERT_HOSTS` | Empty list |
 
 ## Cluster deployment
 
-The manifests target `vaio-server` and run the Go binary as UID and GID 65532 under restricted Pod Security. Build the `linux/amd64` image with Docker Buildx and import it into Vaio's K3s containerd before applying the manifest with its content-derived image tag. Apply `Secret/home-keep-secrets` directly to the cluster with `DATABASE_URL`, `SESSION_SECRET`, `HOME_KEEP_ADMIN_USER` and `HOME_KEEP_ADMIN_PASS`. PostgreSQL runs at `postgres.database.svc.cluster.local:5432`. The namespace carries `homelab/database-access: "true"`. NetworkPolicy admits Traefik, Signal Bot and LabOps on TCP 8080 and allows CoreDNS, PostgreSQL, Redis and the pi-mix API as egress peers. `ALERT_HOSTS` allows pollers to use the in-cluster service hostname for `/api/alerts`.
+The manifests target `vaio-server` and run the Go binary as UID and GID 65532 under restricted Pod Security. CI builds and publishes the AMD64 and ARM64 image to GHCR and updates the deployment to the source commit tag. Apply `Secret/home-keep-secrets` directly to the cluster with `DATABASE_URL`, `SESSION_SECRET`, `HOME_KEEP_ADMIN_USER` and `HOME_KEEP_ADMIN_PASS`. PostgreSQL runs at `postgres.database.svc.cluster.local:5432`. The namespace carries `homelab/database-access: "true"`. NetworkPolicy admits Traefik, Signal Bot and LabOps on TCP 8080 and allows CoreDNS, PostgreSQL, Redis and the pi-mix API as egress peers. `ALERT_HOSTS` allows pollers to use the in-cluster service hostname for `/api/alerts`.
 
 The standard Traefik Ingress matches `dimora.pi` and `home-keep.pi` on the `web` entrypoint. Resolve both hostnames to `192.168.10.189` on LAN clients. For HTTPS, terminate TLS at Traefik using a certificate valid for both hosts, set `PUBLIC_ORIGIN=https://dimora.pi` and `PUBLIC_ORIGIN_ALIASES=https://home-keep.pi`, and remove the HTTP opt-in. The existing LabOps CA is name-constrained to `labops.pi`.
 

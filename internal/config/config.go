@@ -44,7 +44,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	iotURL, err := httpURL("IOT_API_URL", "http://api-server.iot.svc.cluster.local:8080")
+	iotURL, err := httpURL("IOT_API_URL", "http://api-server:8080")
 	if err != nil {
 		return Config{}, err
 	}

@@ -32,7 +32,7 @@ spec:
       containers:
         - name: home-keep
           image: docker.io/mhmdzawi/home-keep:20261209-dimora
-          imagePullPolicy: Never
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
