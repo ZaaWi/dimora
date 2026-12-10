@@ -55,7 +55,7 @@ spec:
             - name: PERSONAL_ALLOW_INSECURE_HTTP
               value: "true"
             - name: IOT_API_URL
-              value: http://api-server.iot.svc.cluster.local:8080
+              value: http://api-server.pi-mix.svc.cluster.local:8080
             - name: ALERT_HOSTS
               value: home-keep.home-keep.svc.cluster.local:8080
           ports:
