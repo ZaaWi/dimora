@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: home-keep
-          image: docker.io/mhmdzawi/home-keep:20261209-dimora
+          image: ghcr.io/zaawi/dimora:55e06f0705f7d973c88a33965418881aea008c6a
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
