@@ -1,0 +1,210 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"home-keep/internal/auth"
+	"home-keep/internal/httpx"
+)
+
+type Handler struct {
+	db      *pgxpool.Pool
+	cleanup func(string) error
+}
+
+func New(db *pgxpool.Pool, cleanup func(string) error) *Handler { return &Handler{db, cleanup} }
+
+func (h *Handler) Routes() http.Handler {
+	m := http.NewServeMux()
+	const users = "/api/v1/admin/users"
+	m.HandleFunc("GET "+users, h.list)
+	m.HandleFunc("POST "+users, h.create)
+	m.HandleFunc("PATCH "+users+"/{id}", h.change)
+	m.HandleFunc("DELETE "+users+"/{id}", h.change)
+	return m
+}
+
+type user struct {
+	auth.Principal
+	Disabled bool       `json:"disabled"`
+	Created  time.Time  `json:"created_at"`
+	Login    *time.Time `json:"last_login_at"`
+	Sessions int64      `json:"active_sessions"`
+	Count    int64      `json:"item_count"`
+	Total    int64      `json:"total_bytes"`
+	Local    int64      `json:"local_bytes"`
+}
+
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.db.Query(r.Context(), `SELECT u.id,u.username,u.display_name,u.is_admin,u.disabled,u.created_at,u.last_login_at,
+ (SELECT count(*) FROM sessions WHERE user_id=u.id AND expires_at>now()),
+ count(i.id),coalesce(sum(i.size_bytes),0)::bigint,
+ coalesce(sum(i.size_bytes) FILTER (WHERE i.local_rel_path<>''),0)::bigint
+ FROM users u LEFT JOIN workspaces w ON w.owner_id=u.id
+ LEFT JOIN cassetto_items i ON i.workspace_id=w.id GROUP BY u.id ORDER BY u.username`)
+	if err != nil {
+		httpx.StoreError(w, r, err)
+		return
+	}
+	defer rows.Close()
+	out := []user{}
+	for rows.Next() {
+		var u user
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Disabled, &u.Created, &u.Login, &u.Sessions, &u.Count, &u.Total, &u.Local); err != nil {
+			httpx.StoreError(w, r, err)
+			return
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.StoreError(w, r, err)
+		return
+	}
+	httpx.JSON(w, 200, out)
+}
+
+func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username    string `json:"username"`
+		DisplayName string `json:"display_name"`
+		Password    string `json:"password"`
+		Admin       bool   `json:"is_admin"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if !auth.ValidUsername(in.Username) || !auth.ValidPassword(in.Password) || !httpx.ValidText(in.DisplayName, 0, 80) {
+		httpx.Error(w, 400, "use 3–32 lowercase letters, digits or underscores, a display name up to 80 characters and a 12–72 byte password")
+		return
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		httpx.Error(w, 500, "cannot secure password")
+		return
+	}
+	ctx := r.Context()
+	var id string
+	err = pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO users (username,display_name,password_hash,is_admin)
+ SELECT $1,$2,$3,$4 FROM users WHERE id=$5 AND is_admin AND NOT disabled FOR SHARE RETURNING id`, in.Username, in.DisplayName, hash, in.Admin, auth.FromContext(ctx).UserID).Scan(&id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO workspaces(kind,owner_id) VALUES ('personal',$1)", id)
+		return err
+	})
+	if err != nil {
+		httpx.StoreError(w, r, err)
+		return
+	}
+	httpx.JSON(w, 201, map[string]string{"id": id})
+}
+
+var protected = errors.New("cannot remove your own access or the last active administrator")
+
+func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
+	id, ok := httpx.PathID(w, r, "id")
+	if !ok {
+		return
+	}
+	id = strings.ToLower(id)
+	ctx := r.Context()
+	actor := auth.FromContext(ctx).UserID
+	deleting := r.Method == "DELETE"
+	var patch struct {
+		Name     *string `json:"display_name"`
+		Admin    *bool   `json:"is_admin"`
+		Disabled *bool   `json:"disabled"`
+		Password *string `json:"password"`
+	}
+	if !deleting && !httpx.Decode(w, r, &patch) {
+		return
+	}
+	if patch.Name != nil && !httpx.ValidText(*patch.Name, 0, 80) {
+		httpx.Error(w, 400, "display name must be at most 80 characters")
+		return
+	}
+	disable := patch.Disabled != nil && *patch.Disabled
+	removing := deleting || disable || patch.Admin != nil && !*patch.Admin
+	if actor == id && removing {
+		httpx.Error(w, 409, protected.Error())
+		return
+	}
+	var hash []byte
+	if patch.Password != nil {
+		if actor == id {
+			httpx.Error(w, 409, "change your own password in My account")
+			return
+		}
+		if !auth.ValidPassword(*patch.Password) {
+			httpx.Error(w, 400, "password must be 12–72 bytes")
+			return
+		}
+		var err error
+		hash, err = auth.HashPassword(*patch.Password)
+		if err != nil {
+			httpx.Error(w, 500, "cannot secure password")
+			return
+		}
+	}
+	var workspace string
+	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		// Lock administrators in a consistent order and recheck the actor after waiting.
+		rows, err := tx.Query(ctx, "SELECT id::text FROM users WHERE is_admin AND NOT disabled ORDER BY id FOR UPDATE")
+		if err != nil {
+			return err
+		}
+		admins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		active := false
+		for _, admin := range admins {
+			if admin == actor {
+				active = true
+			}
+			if removing && admin == id && len(admins) == 1 {
+				return protected
+			}
+		}
+		if !active {
+			return protected
+		}
+		if deleting {
+			if err := tx.QueryRow(ctx, "SELECT id FROM workspaces WHERE owner_id=$1", id).Scan(&workspace); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, "DELETE FROM users WHERE id=$1", id)
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE users SET display_name=coalesce($2,display_name),is_admin=coalesce($3,is_admin),
+ disabled=coalesce($4,disabled),password_hash=coalesce($5,password_hash) WHERE id=$1`, id, patch.Name, patch.Admin, patch.Disabled, hash)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		if disable || hash != nil {
+			_, err = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id=$1", id)
+		}
+		return err
+	})
+	if errors.Is(err, protected) {
+		httpx.Error(w, 409, protected.Error())
+		return
+	}
+	if err != nil {
+		httpx.StoreError(w, r, err)
+		return
+	}
+	if deleting && h.cleanup(workspace) != nil {
+		httpx.Error(w, 500, "account deleted but local file cleanup failed")
+		return
+	}
+	w.WriteHeader(204)
+}

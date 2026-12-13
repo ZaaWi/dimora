@@ -145,8 +145,8 @@ func (s *Store) Summary(ctx context.Context, ws string, days int, today time.Tim
 		return sum, err
 	}
 	err = s.pool.QueryRow(ctx, `SELECT count(*)::int, COALESCE(sum(duration_min), 0)::int FROM vitals_workouts
-		WHERE workspace_id = $1 AND performed_at >= $2::date AND performed_at < $3::date + 1`,
-		ws, sum.From, sum.To).Scan(&sum.WorkoutsCount, &sum.WorkoutMinutes)
+		WHERE workspace_id = $1 AND performed_at >= $2::timestamptz AND performed_at < $3::timestamptz`,
+		ws, from, to.AddDate(0, 0, 1)).Scan(&sum.WorkoutsCount, &sum.WorkoutMinutes)
 	if err != nil {
 		return sum, err
 	}

@@ -1,23 +1,33 @@
-.cas-offload {
-  background: #fff1dc;
-  color: #402919;
+.cas-drop {
   text-align: center;
-  padding: 22px;
-  margin-bottom: 12px;
+  border: 1px dashed;
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 10px;
+  padding: 14px;
+  font-size: 14px;
 }
-.cas-offload p {
-  margin: 10px 0;
+.cas-drop:hover,
+.cas-picker:focus-within {
+  border-color: var(--accent);
+}
+.cas-badge {
+  display: inline-block;
+  border: 1px solid;
+  border-color: var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 13px;
 }
 .btn.cas-picker {
-  white-space: normal;
-  padding: 10px;
   position: relative;
   overflow: hidden;
-  min-height: 56px;
-  width: 100%;
-  max-width: 480px;
-  background: #17694f;
-  color: white;
 }
 .cas-picker input {
   position: absolute;
@@ -32,8 +42,8 @@
   margin-top: 16px;
   border-radius: 12px;
   padding: 16px;
-  color: #105432;
-  background: #d5f3dc;
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .cas-progress {
   margin-top: 12px;
@@ -61,11 +71,11 @@
   margin: 4px;
 }
 .cas-strip > * {
-  padding: 6px 10px;
-  background: #f6eddd;
-  color: #573f26;
-  border-radius: 10px;
+  color: var(--muted);
   font-size: 14px;
+}
+.cas-strip strong {
+  color: var(--text);
 }
 .cas-grid {
   -webkit-align-items: stretch;
@@ -76,20 +86,21 @@
   width: calc(50% - 8px);
   margin: 4px;
   border: 2px solid transparent;
+  border-color: var(--border);
   padding: 5px;
   border-radius: 12px;
-  background: #fffaf2;
-  color: #412e20;
+  background: var(--surface);
+  color: var(--text);
   min-width: 0;
 }
 .cas-file.checked {
-  border-color: #17694f;
+  border-color: var(--accent);
 }
 .cas-thumb {
   display: block;
   height: 142px;
-  background: #f0e1ce;
-  color: #624732;
+  background: var(--surface-2);
+  color: var(--muted);
   text-transform: capitalize;
   border: 0;
   border-radius: 8px;
@@ -118,7 +129,7 @@
 }
 .cas-tools {
   min-width: 0;
-  border: 1px solid #bca687;
+  border: 1px solid var(--border);
   border-radius: 12px;
   padding: 8px;
 }
@@ -129,8 +140,9 @@
   left: 0;
   right: 0;
   z-index: 1000;
-  background: #15110f;
-  color: white;
+  background: white;
+  background: var(--surface);
+  color: var(--text);
   margin: 0;
   padding: 12px;
   -webkit-flex-direction: column;
@@ -147,7 +159,7 @@
   object-fit: contain;
 }
 .cas-preview a {
-  color: white;
+  color: var(--text);
   padding: 10px;
   max-width: 100%;
   word-wrap: break-word;

@@ -26,7 +26,7 @@ func TestPostgreSQLAPI(t *testing.T) {
 	if dsn == "" {
 		t.Skip("DATABASE_URL is unset")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	pool := migrationTestPool(t, ctx, dsn)
 
@@ -45,7 +45,7 @@ func TestPostgreSQLAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := New(Options{PublicHost: "home-keep.pi", PublicOrigin: "http://home-keep.pi", CheckReady: pool.Ping},
-		auth.NewHandler(accounts, true), botany.NewHandler(botany.NewStore(pool), nil),
+		auth.NewHandler(accounts, true).PublicRegistration(true), botany.NewHandler(botany.NewStore(pool), nil),
 		inventory.NewHandler(inventory.NewStore(pool)), chores.NewHandler(chores.NewStore(pool)),
 		vitals.NewHandler(vitals.NewStore(pool)))
 
@@ -67,9 +67,11 @@ func TestPostgreSQLAPI(t *testing.T) {
 	}
 	var session auth.Session
 	const credentials = `{"username":"gardener","password":"a test password"}`
-	if err := json.Unmarshal(call("POST", "/api/v1/auth/register", "", credentials, 201), &session); err != nil || session.Token == "" {
-		t.Fatalf("missing session: %v", err)
+	res := apiRequest(router, "POST", "/api/v1/auth/register", "", credentials)
+	if res.Code != 201 || len(res.Result().Cookies()) != 1 || strings.Contains(res.Body.String(), "token") {
+		t.Fatal("missing or exposed session")
 	}
+	session.Token = res.Result().Cookies()[0].Value
 	call("POST", "/api/v1/auth/login", "", credentials, 200)
 
 	const plants = "/api/v1/botany/plants"

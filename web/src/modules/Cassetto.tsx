@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { getToken, request } from '../api';
+import { currentUserID, fileSize, request } from '../api';
 import { LockIcon, View, errorMessage, useApp } from '../ui';
 import './cassetto.css';
 
@@ -22,7 +22,7 @@ interface Album {
 }
 interface Summary {
   total_items: number;
-  safe_to_delete: number;
+  total_bytes: number;
   queued: number;
   cloud_connected: boolean;
   sync_enabled: boolean;
@@ -32,11 +32,11 @@ interface Link {
 }
 const api = <T,>(path: string, method = 'GET', body?: unknown) =>
   request<T>(method, root + path, 'personal', body);
-function upload(file: File, token: string, progress: (percent: number) => void) {
+function upload(file: File, userID: string, progress: (percent: number) => void) {
   return new Promise<boolean>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', root + 'items/upload', true);
-    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    xhr.setRequestHeader('X-User-ID', userID);
     xhr.setRequestHeader('X-Workspace', 'personal');
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) progress(Math.round((e.loaded / e.total) * 100));
@@ -71,11 +71,11 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
   }, []);
   async function start(files: File[]) {
     onBusy(true);
-    const token = getToken();
+    const userID = currentUserID();
     let duplicate = 0;
     for (let i = 0; i < files.length; i++) {
       if (!mounted.current) return;
-      if (getToken() !== token) {
+      if (currentUserID() !== userID) {
         setBatch((old) => ({ ...old, error: 'Sign-in changed' }));
         onBusy(false);
         return;
@@ -84,7 +84,7 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
       const state = { name, count: files.length, done: i, duplicate, percent: 0, error: '' };
       setBatch(state);
       try {
-        if (await upload(files[i], token, (percent) => setBatch({ ...state, percent }))) duplicate++;
+        if (await upload(files[i], userID, (percent) => setBatch({ ...state, percent }))) duplicate++;
         setBatch({ ...state, duplicate, done: i + 1, percent: 100 });
       } catch (e) {
         setBatch({ ...state, error: errorMessage(e) });
@@ -95,24 +95,36 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
     refresh();
   }
   return (
-    <section className="card cas-offload">
-      <h2>Make room on your phone</h2>
-      <p>Keep this page open until all files are saved.</p>
-      <label className="btn primary cas-picker">
-        {busy ? 'Saving…' : 'Select Photos, Videos & Files'}
-        <input
-          aria-label="Select Photos, Videos & Files"
-          type="file"
-          multiple
-          disabled={!!busy}
-          onChange={(e) => {
-            const input = e.currentTarget;
-            const files = Array.from(input.files || []);
-            input.value = '';
-            if (files.length) void start(files);
-          }}
-        />
-      </label>
+    <section className="cas-offload">
+      <div className="page-head">
+        <h1>Cassetto</h1>
+        <div className="spacer" />
+        <label className="btn primary cas-picker">
+          {busy ? 'Saving…' : 'Upload Files'}
+          <input
+            aria-label="Upload Files"
+            type="file"
+            multiple
+            disabled={!!busy}
+            onChange={(e) => {
+              const input = e.currentTarget;
+              const files = Array.from(input.files || []);
+              input.value = '';
+              if (files.length) void start(files);
+            }}
+          />
+        </label>
+      </div>
+      <div
+        className="cas-drop"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (!busy && e.dataTransfer.files.length) void start(Array.from(e.dataTransfer.files));
+        }}
+      >
+        {busy ? 'Keep this page open until saving finishes.' : 'Drop photos, videos or documents here'}
+      </div>
       <div aria-live="polite">
         {busy && (
           <div className="cas-progress">
@@ -122,7 +134,7 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
             <progress aria-label="Batch" max={batch.count * 100} value={batch.done * 100 + batch.percent} />
           </div>
         )}
-        {batch.duplicate > 0 && <p>{batch.duplicate} already backed up · skipped</p>}
+        {batch.duplicate > 0 && <p>{batch.duplicate} already saved · skipped</p>}
         {batch.error ? (
           <p role="alert">
             {batch.name} · {batch.error}. {batch.done} of {batch.count} saved. Keep your files and select them
@@ -133,12 +145,8 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
           !busy && (
             <div className="cas-saved">
               <strong>
-                {batch.duplicate === batch.count
-                  ? 'Already backed up — safe to delete from iPhone'
-                  : 'Backed Up — Safe to Delete from iPhone'}
+                {batch.done} {batch.done === 1 ? 'file' : 'files'} saved in Cassetto.
               </strong>
-              <br />
-              {batch.done} verified in Cassetto. Cloud backup is separate.
             </div>
           )
         )}
@@ -164,9 +172,9 @@ function Thumb({ item }: { item: Item }) {
   return url ? (
     <img src={url} alt="" onError={() => setUrl('')} />
   ) : (
-    <span>
+    <span className="cas-badge">
       {item.media_kind === 'video' ? '▶ ' : ''}
-      {item.media_kind}
+      {item.original_filename.match(/\.([a-z0-9]{1,6})$/i)?.[1] || item.media_kind}
     </span>
   );
 }
@@ -299,17 +307,22 @@ function Gallery() {
       />
       {summary && (
         <div className="cas-strip">
-          <strong>{summary.total_items} vaulted</strong>
-          <span>{summary.safe_to_delete} safe on server or cloud</span>
-          <span>
-            {!summary.cloud_connected
-              ? 'Cloud not connected'
-              : !summary.sync_enabled
-                ? 'Cloud sync paused'
-                : summary.queued
-                  ? summary.queued + ' queued for tonight'
-                  : 'Cloud up to date'}
-          </span>
+          <strong>
+            {summary.total_items} {summary.total_items === 1 ? 'item' : 'items'}
+          </strong>
+          <span>· {fileSize(summary.total_bytes)}</span>
+          {!!summary.total_items && (
+            <span>
+              ·{' '}
+              {!summary.cloud_connected
+                ? 'Saved on server'
+                : !summary.queued
+                  ? 'Backed up'
+                  : !summary.sync_enabled
+                    ? 'Cloud backup paused'
+                    : summary.queued + ' waiting for backup'}
+            </span>
+          )}
         </div>
       )}
       <div className="cas-row">
@@ -525,7 +538,9 @@ function Gallery() {
               );
             })}
           </div>
-          {!items.length && !error && <p className="muted">{summary ? 'No files here yet.' : 'Loading files…'}</p>}
+          {!items.length && !error && (
+            <p className="muted">{summary ? 'No files here yet.' : 'Loading files…'}</p>
+          )}
           <div className="cas-row">
             {page > 0 && (
               <button
@@ -553,7 +568,12 @@ function Gallery() {
         </>
       )}
       {preview && (
-        <div className="cas-preview" role="dialog" aria-modal="true" aria-label={preview.item.original_filename}>
+        <div
+          className="cas-preview"
+          role="dialog"
+          aria-modal="true"
+          aria-label={preview.item.original_filename}
+        >
           <button className="btn" autoFocus onClick={() => show(undefined)}>
             Close ×
           </button>
@@ -574,9 +594,7 @@ export default function Cassetto() {
   const app = useApp();
   return (
     <View>
-      <div className="page-head">
-        <h1>Cassetto</h1>
-      </div>
+      {!app.authenticated && <h1>Cassetto</h1>}
       {app.authenticated ? (
         <Gallery key={app.username} />
       ) : (

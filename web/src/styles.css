@@ -895,3 +895,23 @@ textarea.input {
     animation-duration: 0ms !important;
   }
 }
+.account-link {
+  max-width: 12em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  display: block;
+}
+.member, .member h2 {
+  word-wrap: break-word;
+  min-width: 0;
+}
+.member .pill {
+  margin-left: 8px;
+}
+.member-usage {
+  background: var(--surface-2);
+  margin: 16px 0;
+  padding: 12px;
+  border-radius: 8px;
+}

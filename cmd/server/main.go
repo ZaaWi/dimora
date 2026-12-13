@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"home-keep/internal/admin"
 	"home-keep/internal/auth"
 	"home-keep/internal/botany"
 	"home-keep/internal/cache"
@@ -54,7 +55,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	if cfg.AdminUser != "" {
-		created, err := accounts.EnsureUser(ctx, cfg.AdminUser, cfg.AdminPassword)
+		created, err := accounts.EnsureAdmin(ctx, cfg.AdminUser, cfg.AdminPassword)
 		if err != nil {
 			return err
 		}
@@ -65,10 +66,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	handler := httpapi.New(httpapi.Options{Cassetto: vault,
+	handler := httpapi.New(httpapi.Options{Cassetto: vault, Admin: admin.New(pool, vault.RemoveWorkspace),
 		Build: build, PublicOrigin: cfg.PublicOrigin, PublicHost: cfg.PublicHost, CheckReady: pool.Ping,
 		Static: web.Dist(), AlertHosts: cfg.AlertHosts, PublicOriginAliases: cfg.PublicOriginAliases,
-	}, auth.NewHandler(accounts, cfg.PersonalEnabled), botany.NewHandler(botany.NewStore(pool), climate),
+	}, auth.NewHandler(accounts, cfg.PersonalEnabled).PublicRegistration(cfg.PublicRegistrationEnabled), botany.NewHandler(botany.NewStore(pool), climate),
 		inventory.NewHandler(inventory.NewStore(pool)), chores.NewHandler(chores.NewStore(pool)),
 		vitals.NewHandler(vitals.NewStore(pool)))
 

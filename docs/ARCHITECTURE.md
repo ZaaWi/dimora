@@ -13,16 +13,22 @@ Dimora is a Go modular monolith for shared household organization and private pe
 
 Home mode grants read and write access to clients on the trusted LAN, including permitted in-cluster callers. Keep the Traefik route on the LAN perimeter. Dimora validates the API host and browser origin against `PUBLIC_ORIGIN`. Anonymous clients can call the API directly from that trusted network.
 
-Personal mode supports self-registration, login, session inspection and logout. Registration transactionally creates a user, their Personal workspace and their first session. PostgreSQL stores bcrypt password hashes and digests of random 256-bit session tokens. `SESSION_SECRET` keys the digests with HMAC-SHA-256 when configured. Sessions expire after seven days and logout revokes the supplied token. The auth handler bounds the number of concurrent password operations. Personal mode supports HTTP on loopback for local development. The LAN deployment explicitly sets `PERSONAL_ALLOW_INSECURE_HTTP=true` for its trusted LAN, where passwords and bearer tokens travel unencrypted. HTTPS deployments use an HTTPS public origin and Traefik's trusted forwarded scheme.
+Administrators provision accounts at `#/admin`. Public registration is off by default. Login and registration set a host-only HttpOnly, SameSite=Strict cookie scoped to `/api/v1/`, with Secure on HTTPS. Cookie clients send `X-Workspace: personal` on authenticated requests. Existing bearer sessions remain valid until expiry. Browsers upgrading from local storage must sign in again. Registration transactionally creates a user, their Personal workspace and their first session. PostgreSQL stores bcrypt password hashes and digests of random 256-bit session tokens. `SESSION_SECRET` keys the digests with HMAC-SHA-256 when configured. Sessions expire after seven days and logout revokes the supplied token. The auth handler bounds the number of concurrent password operations. Personal mode supports HTTP on loopback for local development. The LAN deployment explicitly sets `PERSONAL_ALLOW_INSECURE_HTTP=true` for its trusted LAN, where passwords and bearer tokens travel unencrypted. HTTPS deployments use an HTTPS public origin and Traefik's trusted forwarded scheme.
 
 Every domain query scopes resources to the workspace resolved by middleware. Clients select a mode and the server resolves the actual workspace ID. Composite foreign keys bind child records and inventory location references to their workspace. Requests using another workspace's record ID return 404. Lists return JSON arrays and accept `limit` (default 50, maximum 100) and `offset` (default 0). Outside the multipart upload route, body-bearing writes require `application/json`. API responses use `Cache-Control: no-store` and carry `X-HomeKeep-Build`.
 
 | Method and path | Contract |
 | --- | --- |
-| `POST /api/v1/auth/register` | Pass `username` and `password`. Username is normalized to lowercase and accepts 3–32 ASCII letters, digits or underscores. Passwords are 12–72 bytes. Returns 201 with `token`, `expires_at` and `workspace`. |
+| `POST /api/v1/auth/register` | Pass `username` and `password`. Username is normalized to lowercase and accepts 3–32 ASCII letters, digits or underscores. Passwords are 12–72 bytes. Returns 403 unless explicitly enabled, then 201 with `expires_at` and `workspace`. |
 | `POST /api/v1/auth/login` | Same credentials and response shape. Returns 200. |
 | `GET /api/v1/auth/me` | Return authentication status, mode, workspace and user. Anonymous requests report Home mode. |
-| `DELETE /api/v1/auth/session` | Revoke the bearer token. Returns 204. |
+| `PATCH /api/v1/auth/profile` | Set `display_name` (up to 80 characters). |
+| `POST /api/v1/auth/password` | Verify `current_password`, set `new_password` and revoke other sessions. |
+| `GET /api/v1/admin/users` | Administrators can list profiles, roles, access state, active session counts and Cassetto usage. |
+| `POST /api/v1/admin/users` | Create a user and Personal workspace with `username`, `password`, optional `display_name` and `is_admin`. |
+| `PATCH /api/v1/admin/users/{id}` | Edit display name, role, `disabled` or reset another user's password. Disabling or resetting revokes all sessions. |
+| `DELETE /api/v1/admin/users/{id}` | Delete the user, personal records and local originals and thumbnails. Encrypted remote copies remain. |
+| `DELETE /api/v1/auth/session` | Revoke the session and clear its cookie. Returns 204. |
 | `GET /api/v1/workspace` | Return the selected workspace ID and kind, with owner details in Personal mode. |
 
 ## PostgreSQL and optional Redis
@@ -63,13 +69,13 @@ Collections and items support the same CRUD methods and success codes as Botany.
 
 The private phone vault lives at `#/cassetto`. Every route under `/api/v1/cassetto/` requires a Personal session. Shared items and the contents of explicitly shared albums are readable by **all signed-in accounts** in this installation, including newly registered accounts. Only owners can change or delete them. For media and ZIP downloads the ticket issuer sets a ten-minute, HttpOnly, same-site session cookie scoped to Cassetto. Native requests must pass session resolution, HMAC validation, expiry, workspace and current sharing checks.
 
-Upload one multipart `file` per request to `items/upload`. Optional fields are `album_id` and RFC 3339 `taken_at`. A 201 means a local original and metadata have been saved. A 200 with `duplicate` means that workspace already holds the digest. A phone offload can leave a single server copy until cloud verification. Keep important originals until the cloud copy is confirmed. The gallery uses JPEG previews for JPEG input up to 50 megapixels. Other formats retain their originals and use a type indicator. Deleting a vault item removes the index and local files. Existing encrypted remote objects remain on the provider.
+Upload one multipart `file` per request to `items/upload`. Optional fields are `album_id` and RFC 3339 `taken_at`. A 201 means a local original and metadata have been saved. A 200 with `duplicate` means that workspace already holds the digest. A phone offload can leave a single server copy until cloud verification. Keep important originals until the cloud copy is confirmed. The gallery uses JPEG previews up to 360 pixels for JPEG, PNG, GIF and WebP input up to 50 megapixels. Other formats retain their originals and use a type indicator. Deleting a vault item removes the index and local files. Existing encrypted remote objects remain on the provider.
 
 The single replica uses a 40 GiB local-path volume on vaio-server. Keep `CASSETTO_PVC_BYTES` aligned with the claim if resizing. Uploads stop at 85% usage. The 28 GiB hot-cache target applies only when verified originals can be evicted. A backlog can therefore exceed the target. The worker retries staged and failed transfers once per minute within the configured window and cancels scheduled transfers at the end. Explicit reads, connection tests and manual sync can use LTE outside that window.
 
 ### LabOps contract
 
-Use the internal Service host and the shared bearer token from the two strict-scope SealedSecrets. The endpoints under `/api/internal/cassetto/` use the following contract.
+Use the internal Service host and the shared bearer token from the two strict-scope SealedSecrets. Both status and config expose `has_saved_remote` independently of the connection state. The endpoints under `/api/internal/cassetto/` use the following contract.
 
 | Method and path | Behaviour |
 | --- | --- |
@@ -107,7 +113,8 @@ For a local server, provision an empty `home_keep` database owned by the `home_k
 | `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER` | `127.0.0.1`, `5432`, `home_keep`, `home_keep` |
 | `PG_PASSWORD`, `PG_SSLMODE` | Unset password and `disable` for the preflight's cluster-local connection |
 | `SESSION_SECRET` | At least 32 bytes, required for Cassetto tickets and cloud configuration |
-| `HOME_KEEP_ADMIN_USER`, `HOME_KEEP_ADMIN_PASS` | Optional pair that creates a bootstrap account if its username is available |
+| `HOME_KEEP_ADMIN_USER`, `HOME_KEEP_ADMIN_PASS` | Optional bootstrap credentials. Startup grants the named account admin rights without resetting an existing password. |
+| `PUBLIC_REGISTRATION_ENABLED` | Defaults to false. Enables public registration only when Personal mode is also enabled. |
 | `REDIS_ADDR`, `REDIS_USER`, `REDIS_PASSWORD` | Cache disabled, `home-keep`, unset password |
 | `IOT_API_URL` | `http://api-server:8080` |
 | `ALERT_HOSTS` | Empty list |

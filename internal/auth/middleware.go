@@ -21,10 +21,12 @@ const (
 )
 
 type Workspace struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	UserID   string `json:"user_id,omitempty"`
-	Username string `json:"username,omitempty"`
+	DisplayName string `json:"-"`
+	IsAdmin     bool   `json:"-"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	UserID      string `json:"user_id,omitempty"`
+	Username    string `json:"username,omitempty"`
 }
 
 type workspaceKey struct{}
@@ -65,6 +67,11 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (Workspac
 		httpx.Error(w, http.StatusForbidden, "Personal mode is disabled")
 		return Workspace{}, hash, false
 	}
+	if len(r.Header.Values("Authorization")) == 0 && r.Header.Get("X-Workspace") == Personal {
+		if c, err := r.Cookie("dimora"); err == nil {
+			r.Header.Set("Authorization", "Bearer "+c.Value)
+		}
+	}
 	parts := strings.Fields(r.Header.Get("Authorization"))
 	if len(r.Header.Values("Authorization")) != 1 || len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 		unauthorized(w)
@@ -83,6 +90,10 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (Workspac
 	}
 	if err != nil {
 		httpx.StoreError(w, r, err)
+		return Workspace{}, hash, false
+	}
+	if expected := r.Header.Get("X-User-ID"); expected != "" && expected != ws.UserID {
+		unauthorized(w)
 		return Workspace{}, hash, false
 	}
 	return ws, hash, true

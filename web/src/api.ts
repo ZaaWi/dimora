@@ -9,27 +9,28 @@ export interface Scoped {
 }
 export type S<T> = T & Scoped;
 
-const TOKEN_KEY = 'home-keep.token';
-let memoryToken: string | undefined;
-
-export function getToken(): string {
-  if (memoryToken !== undefined) return memoryToken;
-  try {
-    return window.localStorage.getItem(TOKEN_KEY) || '';
-  } catch (e) {
-    return '';
-  }
+// The credential lives in an HttpOnly cookie. Pin requests to the visible
+// account so a sign-in in another tab cannot redirect edits or uploads.
+let userID = '';
+export function currentUserID() {
+  return userID;
+}
+export function identify(id: string) {
+  userID = id;
+}
+try {
+  window.localStorage.removeItem('home-keep.token');
+} catch {
+  /* private browsing */
 }
 
-export function setToken(token: string): void {
-  try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
-    memoryToken = undefined;
-  } catch (e) {
-    /* storage unavailable (private mode): stay signed in for this page only */
-    memoryToken = token;
+export function fileSize(bytes: number) {
+  let unit = 0;
+  while (bytes >= 1000 && unit < 4) {
+    bytes /= 1000;
+    unit++;
   }
+  return bytes.toFixed(unit ? 1 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit];
 }
 
 export class ApiError extends Error {
@@ -58,13 +59,9 @@ export function request<T>(method: string, path: string, scope: Scope = 'home', 
     xhr.open(method, path, true);
     xhr.timeout = 15000;
     xhr.setRequestHeader('Accept', 'application/json');
-    const token = getToken();
+    const expected = userID;
     if (scope === 'personal') {
-      if (!token) {
-        reject(new ApiError(401, 'Sign in to use your Personal workspace'));
-        return;
-      }
-      xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      if (expected) xhr.setRequestHeader('X-User-ID', expected);
       xhr.setRequestHeader('X-Workspace', 'personal');
     } else {
       xhr.setRequestHeader('X-Workspace', 'home');
@@ -85,7 +82,8 @@ export function request<T>(method: string, path: string, scope: Scope = 'home', 
       }
       const error = (data as { error?: unknown } | null | undefined)?.error;
       const message = typeof error === 'string' && error ? error : 'Request failed (' + xhr.status + ')';
-      if (xhr.status === 401 && scope === 'personal') unauthorizedListeners.slice().forEach((fn) => fn());
+      if (xhr.status === 401 && scope === 'personal' && userID === expected)
+        unauthorizedListeners.slice().forEach((fn) => fn());
       reject(new ApiError(xhr.status, message));
     };
     xhr.onerror = () => reject(new ApiError(0, 'Network error'));
@@ -101,13 +99,7 @@ export interface Identity {
   mode: Scope;
   personal_enabled: boolean;
   workspace: { id: string; kind: Scope; username?: string };
-  user: { id: string; username: string } | null;
-}
-
-export interface Session {
-  token: string;
-  expires_at: string;
-  workspace: { id: string; kind: Scope; username?: string };
+  user: { id: string; username: string; display_name: string; is_admin: boolean } | null;
 }
 
 export interface Plant {
@@ -253,7 +245,9 @@ export function scopesFor(mode: Mode, authenticated: boolean): Scope[] {
 export function listScoped<T>(path: string, scopes: Scope[]): Promise<S<T>[]> {
   return Promise.all(
     scopes.map((scope) =>
-      request<T[]>('GET', path, scope).then((rows) => rows.map((row) => ({ ...(row as object), __scope: scope }) as S<T>)),
+      request<T[]>('GET', path, scope).then((rows) =>
+        rows.map((row) => ({ ...(row as object), __scope: scope }) as S<T>),
+      ),
     ),
   ).then((groups) => ([] as S<T>[]).concat(...groups));
 }
@@ -269,7 +263,10 @@ export function today(): string {
 
 const DAY = 24 * 60 * 60 * 1000;
 
-export function dueLabel(iso: string | null, now: number = Date.now()): { text: string; overdue: boolean; soon: boolean } {
+export function dueLabel(
+  iso: string | null,
+  now: number = Date.now(),
+): { text: string; overdue: boolean; soon: boolean } {
   if (!iso) return { text: 'No due date', overdue: false, soon: false };
   const diff = new Date(iso).getTime() - now;
   const days = Math.round(Math.abs(diff) / DAY);

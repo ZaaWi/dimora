@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"home-keep/internal/admin"
 	"home-keep/internal/auth"
 	"home-keep/internal/botany"
 	"home-keep/internal/cassetto"
@@ -18,6 +19,7 @@ import (
 )
 
 type Options struct {
+	Admin               *admin.Handler
 	Cassetto            *cassetto.Handler
 	Build               string
 	PublicOrigin        string
@@ -55,6 +57,9 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 
 	api := http.NewServeMux()
 	accounts.RegisterRoutes(api)
+	if options.Admin != nil {
+		api.Handle("/api/v1/admin/", accounts.RequireAdmin(options.Admin.Routes()))
+	}
 	if options.Cassetto != nil {
 		options.Cassetto.Register(api, accounts)
 		tasks.ExtraAlerts = options.Cassetto.Alerts
@@ -99,7 +104,12 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 			api.ServeHTTP(w, r)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		timeout := 8 * time.Second
+		if r.URL.Path == "/api/v1/auth/password" {
+			// Verification and replacement each require a full bcrypt operation.
+			timeout = 12 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		api.ServeHTTP(w, r.WithContext(ctx))
 	}))

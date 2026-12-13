@@ -13,6 +13,7 @@ import (
 )
 
 type memorySessions struct {
+	*Store
 	users    map[string]string
 	sessions map[[32]byte]Workspace
 }
@@ -47,7 +48,7 @@ func (m *memorySessions) Revoke(_ context.Context, hash [32]byte) error {
 func TestWorkspaceAndSessionHandlers(t *testing.T) {
 	store := &memorySessions{users: make(map[string]string), sessions: make(map[[32]byte]Workspace)}
 	mux := http.NewServeMux()
-	NewHandler(store, true).RegisterRoutes(mux)
+	NewHandler(store, true).PublicRegistration(true).RegisterRoutes(mux)
 	raw := sha256.Sum256([]byte("alice"))
 	bearer := "Bearer " + base64.RawURLEncoding.EncodeToString(raw[:])
 
@@ -109,7 +110,7 @@ func TestDisabledPersonalMode(t *testing.T) {
 func TestIdentityEndpointStartsInHomeMode(t *testing.T) {
 	store := &memorySessions{users: map[string]string{"alice": "long password"}, sessions: make(map[[32]byte]Workspace)}
 	mux := http.NewServeMux()
-	NewHandler(store, true).RegisterRoutes(mux)
+	NewHandler(store, true).PublicRegistration(true).RegisterRoutes(mux)
 	session, _ := store.Login(context.Background(), "alice", "long password")
 
 	for _, test := range []struct {
@@ -134,4 +135,43 @@ func TestIdentityEndpointStartsInHomeMode(t *testing.T) {
 			t.Errorf("%s: got %d %s", test.name, rec.Code, rec.Body)
 		}
 	}
+}
+
+func TestPrivateRegistrationAndCookieScope(t *testing.T) {
+	store := &memorySessions{users: map[string]string{"alice": "test password"}, sessions: make(map[[32]byte]Workspace)}
+	mux := http.NewServeMux()
+	h := NewHandler(store, true)
+	h.RegisterRoutes(mux)
+	mux.Handle("/api/v1/admin/", h.RequireAdmin(http.NotFoundHandler()))
+	call := func(method, path, mode string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(`{"username":"alice","password":"test password"}`))
+		r.Header.Set("Content-Type", "application/json")
+		if mode != "" {
+			r.Header.Set("X-Workspace", mode)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s got %d want %d", path, w.Code, want)
+		}
+		return w
+	}
+	call("POST", "/api/v1/auth/register", "", nil, 403)
+	login := call("POST", "/api/v1/auth/login", "", nil, 200)
+	c := login.Result().Cookies()[0]
+	if !c.HttpOnly || strings.Contains(login.Body.String(), c.Value) {
+		t.Fatal("exposed credential")
+	}
+	if !strings.Contains(call("GET", "/api/v1/workspace", Home, c, 200).Body.String(), homeID) {
+		t.Fatal("cookie changed Home scope")
+	}
+	if !strings.Contains(call("GET", "/api/v1/auth/me", Personal, c, 200).Body.String(), `"is_admin":false`) {
+		t.Fatal("missing role")
+	}
+	call("GET", "/api/v1/admin/users", Personal, nil, 401)
+	call("GET", "/api/v1/admin/users", Personal, c, 403)
 }

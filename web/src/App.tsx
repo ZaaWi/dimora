@@ -1,7 +1,9 @@
+import Admin from './modules/Admin';
+import Account from './modules/Account';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ApiError, getToken, onUnauthorized, request, scopesFor, setToken } from './api';
-import type { Identity, Mode, Session } from './api';
+import { ApiError, onUnauthorized, request, scopesFor, identify } from './api';
+import type { Identity, Mode } from './api';
 import { AppContext, LockIcon, Modal, errorMessage } from './ui';
 import type { AppState } from './ui';
 import Overview from './modules/Overview';
@@ -19,6 +21,7 @@ const ROUTES = [
   { id: 'chores', label: 'Chores', icon: '✓' },
   { id: 'cassetto', label: 'Cassetto', icon: '▤' },
   { id: 'vitals', label: 'Vitals', icon: '♥' },
+  { id: 'admin', label: 'Admin', icon: '⚙' },
 ];
 
 const MODES: { id: Mode; label: string }[] = [
@@ -29,7 +32,7 @@ const MODES: { id: Mode; label: string }[] = [
 
 function currentRoute(): string {
   const id = window.location.hash.replace(/^#\/?/, '').split('?')[0];
-  return ROUTES.some((r) => r.id === id) ? id : 'overview';
+  return id === 'account' || ROUTES.some((r) => r.id === id) ? id : 'overview';
 }
 
 interface ToastItem {
@@ -57,10 +60,13 @@ export default function App() {
 
   const refreshIdentity = useCallback(() => {
     request<Identity>('GET', '/api/v1/auth/me', 'personal').then(
-      (me) => setIdentity(me),
+      (me) => {
+        identify(me.user?.id || '');
+        setIdentity(me);
+      },
       () => {
         // No usable token: fall back to anonymous Home mode.
-        if (getToken()) setToken('');
+        identify('');
         request<Identity>('GET', '/api/v1/auth/me', 'home').then(setIdentity, () =>
           setIdentity({
             authenticated: false,
@@ -74,11 +80,7 @@ export default function App() {
     );
   }, []);
 
-  // /auth/me is requested with the Personal header only when a token exists.
-  useEffect(() => {
-    if (getToken()) refreshIdentity();
-    else request<Identity>('GET', '/api/v1/auth/me', 'home').then(setIdentity, () => undefined);
-  }, [refreshIdentity]);
+  useEffect(refreshIdentity, [refreshIdentity]);
 
   useEffect(() => {
     const onHash = () => setRoute(currentRoute());
@@ -89,7 +91,7 @@ export default function App() {
   useEffect(
     () =>
       onUnauthorized(() => {
-        setToken('');
+        identify('');
         setIdentity((me) => (me ? { ...me, authenticated: false, mode: 'home', user: null } : me));
       }),
     [],
@@ -107,7 +109,9 @@ export default function App() {
   }, []);
 
   const authenticated = !!identity && identity.authenticated;
-  const effectiveMode: Mode = authenticated ? mode : 'home';
+  const privateRoute = ['admin', 'account', 'vitals', 'cassetto'].indexOf(route) >= 0;
+  const user = identity?.user;
+  const effectiveMode: Mode = authenticated ? (privateRoute ? 'personal' : mode) : 'home';
 
   const setMode = (next: Mode) => {
     setModeState(next);
@@ -121,8 +125,14 @@ export default function App() {
   const toast = useCallback((message: string, kind: 'ok' | 'error' = 'ok') => {
     const id = ++toastId.current;
     setToasts((list) => list.concat({ id, message, kind, visible: false }));
-    window.setTimeout(() => setToasts((list) => list.map((t) => (t.id === id ? { ...t, visible: true } : t))), 20);
-    window.setTimeout(() => setToasts((list) => list.map((t) => (t.id === id ? { ...t, visible: false } : t))), 2800);
+    window.setTimeout(
+      () => setToasts((list) => list.map((t) => (t.id === id ? { ...t, visible: true } : t))),
+      20,
+    );
+    window.setTimeout(
+      () => setToasts((list) => list.map((t) => (t.id === id ? { ...t, visible: false } : t))),
+      2800,
+    );
     window.setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 3000);
   }, []);
 
@@ -145,15 +155,34 @@ export default function App() {
     [authenticated, identity, effectiveMode, toast, go],
   );
 
-  const signOut = () => {
-    request('DELETE', '/api/v1/auth/session', 'personal').then(undefined, () => undefined);
-    setToken('');
-    setIdentity((me) => (me ? { ...me, authenticated: false, mode: 'home', user: null } : me));
-    toast('Signed out');
+  const signOut = async () => {
+    try {
+      await request('DELETE', '/api/v1/auth/session', 'personal');
+      identify('');
+      setIdentity((me) => (me ? { ...me, authenticated: false, mode: 'home', user: null } : me));
+      go('overview');
+      toast('Signed out');
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
   };
 
   let view;
   switch (route) {
+    case 'admin':
+    case 'account':
+      view = !user ? (
+        <button className="btn primary" onClick={app.openSignIn}>
+          Sign in to continue
+        </button>
+      ) : route === 'account' ? (
+        <Account key={user.id} name={user.display_name} refresh={refreshIdentity} />
+      ) : user.is_admin === true ? (
+        <Admin key={user.id} current={user.id} />
+      ) : (
+        <p>Administrator access required.</p>
+      );
+      break;
     case 'botany':
       view = <Botany key="botany" />;
       break;
@@ -182,15 +211,26 @@ export default function App() {
           </span>
           Dimora
         </div>
-        <button className="btn sm" type="button" onClick={() => setSearchOpen(true)} aria-label="Quick search">
+        <button
+          className="btn sm"
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          aria-label="Quick search"
+        >
           Search<span className="kbd">{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</span>
         </button>
         <div className="spacer" />
         <div className="actions">
           {authenticated ? (
             <>
-              <WorkspaceSwitcher mode={effectiveMode} onChange={setMode} />
-              <span className="small muted">{app.username}</span>
+              {privateRoute ? (
+                <span className="pill">{route === 'admin' ? 'Admin' : 'Personal Vault'}</span>
+              ) : (
+                <WorkspaceSwitcher mode={effectiveMode} onChange={setMode} />
+              )}
+              <a href="#/account" title="My account" className="pill account-link">
+                {user?.display_name || app.username}
+              </a>
               <button className="btn sm ghost" type="button" onClick={signOut}>
                 Sign out
               </button>
@@ -211,7 +251,7 @@ export default function App() {
 
       <div className="shell">
         <nav className="nav" aria-label="Sections">
-          {ROUTES.map((r) => (
+          {ROUTES.filter((r) => r.id !== 'admin' || user?.is_admin === true).map((r) => (
             <a key={r.id} href={'#/' + r.id} className={'nav-item' + (route === r.id ? ' active' : '')}>
               <span className="icon" aria-hidden="true">
                 {r.icon}
@@ -228,16 +268,22 @@ export default function App() {
         <main className="main">{view}</main>
       </div>
 
-      <SignIn open={signInOpen} onClose={() => setSignInOpen(false)} personalEnabled={app.personalEnabled} onDone={(s) => {
-        setToken(s.token);
-        setSignInOpen(false);
-        refreshIdentity();
-        toast('Signed in');
-      }} />
+      <SignIn
+        open={signInOpen}
+        onClose={() => setSignInOpen(false)}
+        onDone={() => {
+          setSignInOpen(false);
+          refreshIdentity();
+          toast('Signed in');
+        }}
+      />
       <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)} />
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={'toast' + (t.kind === 'error' ? ' error' : '') + (t.visible ? ' visible' : '')}>
+          <div
+            key={t.id}
+            className={'toast' + (t.kind === 'error' ? ' error' : '') + (t.visible ? ' visible' : '')}
+          >
             {t.message}
           </div>
         ))}
@@ -250,9 +296,20 @@ function WorkspaceSwitcher({ mode, onChange }: { mode: Mode; onChange: (m: Mode)
   const index = MODES.findIndex((m) => m.id === mode);
   return (
     <div className="seg" role="group" aria-label="Workspace">
-      <span className="thumb" style={{ transform: 'translateX(' + index * 70 + 'px)', WebkitTransform: 'translateX(' + index * 70 + 'px)' }} />
+      <span
+        className="thumb"
+        style={{
+          transform: 'translateX(' + index * 70 + 'px)',
+          WebkitTransform: 'translateX(' + index * 70 + 'px)',
+        }}
+      />
       {MODES.map((m) => (
-        <button key={m.id} type="button" className={mode === m.id ? 'active' : ''} onClick={() => onChange(m.id)}>
+        <button
+          key={m.id}
+          type="button"
+          className={mode === m.id ? 'active' : ''}
+          onClick={() => onChange(m.id)}
+        >
           {m.label}
         </button>
       ))}
@@ -260,10 +317,10 @@ function WorkspaceSwitcher({ mode, onChange }: { mode: Mode; onChange: (m: Mode)
   );
 }
 
-function SignIn(props: { open: boolean; onClose: () => void; personalEnabled: boolean; onDone: (s: Session) => void }) {
+function SignIn(props: { open: boolean; onClose: () => void; onDone: () => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [registering, setRegistering] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -278,10 +335,10 @@ function SignIn(props: { open: boolean; onClose: () => void; personalEnabled: bo
     e.preventDefault();
     setBusy(true);
     setError('');
-    request<Session>('POST', registering ? '/api/v1/auth/register' : '/api/v1/auth/login', 'home', { username, password }).then(
-      (session) => {
+    request('POST', '/api/v1/auth/login', 'home', { username, password }).then(
+      () => {
         setBusy(false);
-        props.onDone(session);
+        props.onDone();
       },
       (err: unknown) => {
         setBusy(false);
@@ -297,28 +354,38 @@ function SignIn(props: { open: boolean; onClose: () => void; personalEnabled: bo
   };
 
   return (
-    <Modal open={props.open} onClose={props.onClose} title={registering ? 'Create account' : 'Sign in'}>
+    <Modal open={props.open} onClose={props.onClose} title={'Sign in'}>
       <form onSubmit={submit}>
         <p className="muted small" style={{ marginBottom: 12 }}>
-          Signing in opens your Personal workspace (private chores, vitals and more). The shared Home workspace needs no account.
+          Signing in opens your Personal workspace (private chores, vitals and more). The shared Home
+          workspace needs no account.
         </p>
         {error ? <div className="error-box">{error}</div> : null}
         <div className="field">
           <label htmlFor="su">Username</label>
-          <input id="su" className="input" autoFocus autoCapitalize="none" autoCorrect="off" value={username} onChange={(e) => setUsername(e.target.value)} />
+          <input
+            id="su"
+            className="input"
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect="off"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
         </div>
         <div className="field">
-          <label htmlFor="sp">Password {registering ? '(12–72 characters)' : ''}</label>
-          <input id="sp" className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <label htmlFor="sp">Password</label>
+          <input
+            id="sp"
+            className="input"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </div>
         <div className="modal-actions">
-          {props.personalEnabled ? (
-            <button type="button" className="btn ghost" onClick={() => setRegistering(!registering)}>
-              {registering ? 'I have an account' : 'Create account'}
-            </button>
-          ) : null}
           <button className="btn primary" type="submit" disabled={busy || !username || !password}>
-            {busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'}
+            {busy ? 'Please wait…' : 'Sign in'}
           </button>
         </div>
       </form>

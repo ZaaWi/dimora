@@ -19,6 +19,7 @@ type Handler struct {
 	dir, token      string
 	secret          []byte
 	hosts           []string
+	files           sync.RWMutex
 	disk            sync.Mutex
 	used, capacity  int64
 	uploads, thumbs chan struct{}
@@ -73,19 +74,19 @@ func (h *Handler) Register(api *http.ServeMux, accounts *auth.Handler) {
 }
 
 func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {
-	var total, cloud, hot, queued int64
+	var total, size, cloud, hot, queued int64
 	var connected, enabled bool
-	err := h.db.QueryRow(r.Context(), `SELECT count(*),
+	err := h.db.QueryRow(r.Context(), `SELECT count(*),coalesce(sum(size_bytes),0)::bigint,
  coalesce(sum(size_bytes) FILTER(WHERE sync_state IN ('synced','cloud_only')),0),
  coalesce(sum(size_bytes) FILTER(WHERE local_rel_path<>''),0),
  count(*) FILTER(WHERE sync_state NOT IN ('synced','cloud_only')),
  (SELECT cloud_connected FROM cassetto_ops_config),(SELECT sync_enabled FROM cassetto_ops_config)
- FROM cassetto_items WHERE workspace_id=$1`, ws(r)).Scan(&total, &cloud, &hot, &queued, &connected, &enabled)
+ FROM cassetto_items WHERE workspace_id=$1`, ws(r)).Scan(&total, &size, &cloud, &hot, &queued, &connected, &enabled)
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"total_items": total, "safe_to_delete": total, "cloud_bytes": cloud, "hot_bytes": hot, "queued": queued, "cloud_connected": connected, "sync_enabled": enabled})
+	httpx.JSON(w, 200, map[string]any{"total_items": total, "total_bytes": size, "safe_to_delete": total, "cloud_bytes": cloud, "hot_bytes": hot, "queued": queued, "cloud_connected": connected, "sync_enabled": enabled})
 }
 
 const fields = `id::text,album_id::text,original_filename,mime_type,media_kind,size_bytes,taken_at,sync_state,shared_with_home,created_at,thumb_rel_path<>'' AS has_thumb`

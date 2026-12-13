@@ -14,16 +14,17 @@ import (
 var adminUserPattern = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
 
 type Config struct {
-	ListenAddr          string
-	DatabaseURL         string
-	RedisAddr           string
-	RedisUser           string
-	RedisPassword       string
-	IoTURL              *url.URL
-	PublicOrigin        string
-	PublicHost          string
-	PublicOriginAliases []*url.URL
-	PersonalEnabled     bool
+	ListenAddr                string
+	DatabaseURL               string
+	RedisAddr                 string
+	RedisUser                 string
+	RedisPassword             string
+	IoTURL                    *url.URL
+	PublicOrigin              string
+	PublicHost                string
+	PublicOriginAliases       []*url.URL
+	PersonalEnabled           bool
+	PublicRegistrationEnabled bool
 	// AllowInsecureHTTP lets Personal mode run on a plain-HTTP LAN origin. Bearer
 	// tokens and passwords then travel unencrypted, so it must be chosen explicitly.
 	AllowInsecureHTTP bool
@@ -64,6 +65,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, errors.New("PERSONAL_ENABLED must be a boolean")
 	}
+	registration, err := strconv.ParseBool(env("PUBLIC_REGISTRATION_ENABLED", "false"))
+	if err != nil {
+		return Config{}, errors.New("PUBLIC_REGISTRATION_ENABLED must be a boolean")
+	}
 	insecure, err := strconv.ParseBool(env("PERSONAL_ALLOW_INSECURE_HTTP", "false"))
 	if err != nil {
 		return Config{}, errors.New("PERSONAL_ALLOW_INSECURE_HTTP must be a boolean")
@@ -96,16 +101,17 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		ListenAddr:          net.JoinHostPort(bindHost, port),
-		DatabaseURL:         dsn,
-		RedisAddr:           os.Getenv("REDIS_ADDR"),
-		RedisUser:           env("REDIS_USER", "home-keep"),
-		RedisPassword:       os.Getenv("REDIS_PASSWORD"),
-		IoTURL:              iotURL,
-		PublicOrigin:        origin.String(),
-		PublicHost:          origin.Host,
-		PublicOriginAliases: aliases,
-		PersonalEnabled:     personal,
+		ListenAddr:                net.JoinHostPort(bindHost, port),
+		DatabaseURL:               dsn,
+		RedisAddr:                 os.Getenv("REDIS_ADDR"),
+		RedisUser:                 env("REDIS_USER", "home-keep"),
+		RedisPassword:             os.Getenv("REDIS_PASSWORD"),
+		IoTURL:                    iotURL,
+		PublicOrigin:              origin.String(),
+		PublicHost:                origin.Host,
+		PublicOriginAliases:       aliases,
+		PersonalEnabled:           personal,
+		PublicRegistrationEnabled: registration,
 
 		AllowInsecureHTTP: insecure,
 		AlertHosts:        splitList(os.Getenv("ALERT_HOSTS")),

@@ -22,6 +22,7 @@ const (
 var errCredentials = errors.New("invalid credentials")
 
 type Store struct {
+	bootstrap string
 	pool      *pgxpool.Pool
 	dummyHash []byte
 	secret    []byte
@@ -36,13 +37,16 @@ func NewStore(pool *pgxpool.Pool, sessionSecret string) (*Store, error) {
 }
 
 type Session struct {
-	Token     string    `json:"token"`
+	Token     string    `json:"-"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Workspace Workspace `json:"workspace"`
 }
 
 func (s *Store) Register(ctx context.Context, username, password string) (Session, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if username == s.bootstrap {
+		return Session{}, errCredentials
+	}
+	hash, err := HashPassword(password)
 	if err != nil {
 		return Session{}, err
 	}
@@ -64,20 +68,23 @@ func (s *Store) Register(ctx context.Context, username, password string) (Sessio
 	return session, err
 }
 
-// EnsureUser creates a user and Personal workspace if the username is free.
-// An existing account is left untouched, so restarts never reset a password.
-func (s *Store) EnsureUser(ctx context.Context, username, password string) (bool, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+// EnsureAdmin creates a user and Personal workspace if the username is free.
+// Existing accounts gain admin rights without resetting their password.
+func (s *Store) EnsureAdmin(ctx context.Context, username, password string) (bool, error) {
+	// Reserve the configured name even if another admin deletes the account.
+	s.bootstrap = username
+	hash, err := HashPassword(password)
 	if err != nil {
 		return false, err
 	}
 	created := false
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var id string
-		err := tx.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ($1, $2)
+		err := tx.QueryRow(ctx, `INSERT INTO users (username, password_hash,is_admin) VALUES ($1, $2,true)
 			ON CONFLICT (username) DO NOTHING RETURNING id`, username, hash).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			_, err = tx.Exec(ctx, "UPDATE users SET is_admin=true WHERE username=$1", username)
+			return err
 		}
 		if err != nil {
 			return err
@@ -93,7 +100,7 @@ func (s *Store) Login(ctx context.Context, username, password string) (Session, 
 	ws := Workspace{Kind: Personal, Username: username}
 	var passwordHash []byte
 	err := s.pool.QueryRow(ctx, `SELECT u.id, u.password_hash, w.id
-		FROM users u JOIN workspaces w ON w.owner_id = u.id WHERE u.username = $1`, username).
+		FROM users u JOIN workspaces w ON w.owner_id = u.id WHERE u.username = $1 AND NOT u.disabled`, username).
 		Scan(&ws.UserID, &passwordHash, &ws.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password))
@@ -107,10 +114,16 @@ func (s *Store) Login(ctx context.Context, username, password string) (Session, 
 	}
 	var session Session
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "UPDATE users SET last_login_at=now() WHERE id=$1 AND NOT disabled AND password_hash=$2", ws.UserID, passwordHash)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errCredentials
+		}
 		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE expires_at <= now()"); err != nil {
 			return err
 		}
-		var err error
 		session, err = s.issue(ctx, tx, ws)
 		return err
 	})
@@ -142,9 +155,9 @@ func (s *Store) sessionHash(hash [32]byte) []byte {
 func (s *Store) Resolve(ctx context.Context, hash [32]byte) (Workspace, error) {
 	ws := Workspace{Kind: Personal}
 	// Accept existing SHA-256 session digests until those sessions expire.
-	err := s.pool.QueryRow(ctx, `SELECT w.id, u.id, u.username FROM sessions s
+	err := s.pool.QueryRow(ctx, `SELECT w.id, u.id, u.username,u.display_name,u.is_admin FROM sessions s
 		JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id
-		WHERE s.token_hash IN ($1, $2) AND s.expires_at > now()`, s.sessionHash(hash), hash[:]).Scan(&ws.ID, &ws.UserID, &ws.Username)
+		WHERE s.token_hash IN ($1, $2) AND NOT u.disabled AND s.expires_at > now()`, s.sessionHash(hash), hash[:]).Scan(&ws.ID, &ws.UserID, &ws.Username, &ws.DisplayName, &ws.IsAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Workspace{}, errCredentials
 	}

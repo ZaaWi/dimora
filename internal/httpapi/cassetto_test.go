@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/gif"
 	"image/jpeg"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http/httptest"
@@ -52,7 +55,7 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := New(Options{Cassetto: h, PublicHost: "home-keep.pi"}, auth.NewHandler(store, true), botany.NewHandler(nil, nil), inventory.NewHandler(nil), chores.NewHandler(nil), vitals.NewHandler(nil))
+	router := New(Options{Cassetto: h, PublicHost: "home-keep.pi"}, auth.NewHandler(store, true).PublicRegistration(true), botany.NewHandler(nil, nil), inventory.NewHandler(nil), chores.NewHandler(nil), vitals.NewHandler(nil))
 	const root = "/api/v1/cassetto/"
 	call := func(method, path, token, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -63,12 +66,7 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 		return w
 	}
 	register := func(name string) string {
-		var s auth.Session
-		err := json.Unmarshal(call("POST", "/api/v1/auth/register", "", fmt.Sprintf(`{"username":"%s","password":"a test password"}`, name), 201).Body.Bytes(), &s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s.Token
+		return call("POST", "/api/v1/auth/register", "", fmt.Sprintf(`{"username":"%s","password":"a test password"}`, name), 201).Result().Cookies()[0].Value
 	}
 	alice, bob := register("alice"), register("bob")
 	upload := func(token, value string, status int) string {
@@ -131,17 +129,28 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 	if err != nil || len(z.File) != 2 {
 		t.Fatal("bad zip", err)
 	}
+	saved := false
 	op := func(method, path, body string, status int) {
 		r := httptest.NewRequest(method, "http://ops/api/internal/cassetto/"+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer test")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
+		if method == "GET" && (!strings.Contains(w.Body.String(), fmt.Sprintf(`"has_saved_remote":%t`, saved)) || strings.Contains(w.Body.String(), "rclone_conf")) {
+			t.Fatal("invalid remote status")
+		}
 		if w.Code != status || strings.Contains(w.Body.String(), "photo.txt") || strings.Contains(w.Body.String(), "[cassetto-crypt]") {
 			t.Fatalf("ops %s: %d", path, w.Code)
 		}
 	}
 	op("GET", "status", "", 200)
+	op("GET", "config", "", 200)
+	if _, err := pool.Exec(ctx, "UPDATE cassetto_ops_config SET encrypted_rclone_conf='sample'"); err != nil {
+		t.Fatal(err)
+	}
+	saved = true
+	op("GET", "status", "", 200)
+	op("GET", "config", "", 200)
 	op("PUT", "config", `{"sync_enabled":false}`, 200)
 	var oldest, newest string
 	for i, id := range []string{first, second} {
@@ -175,15 +184,48 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 		t.Fatal(err)
 	}
 	photoID := upload(alice, photo.String(), 201)
-	var thumb string
-	for deadline := time.Now().Add(4 * time.Second); thumb == ""; {
-		if err := pool.QueryRow(ctx, "SELECT thumb_rel_path FROM cassetto_items WHERE id=$1", photoID).Scan(&thumb); err != nil {
-			t.Fatal(err)
+	var pngData, gifData bytes.Buffer
+	transparent := image.NewNRGBA(image.Rect(0, 0, 20, 40))
+	if err := png.Encode(&pngData, transparent); err != nil {
+		t.Fatal(err)
+	}
+	if err := gif.Encode(&gifData, transparent, nil); err != nil {
+		t.Fatal(err)
+	}
+	webp, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoEAAIAAgA0JaQAA3AA/vuUAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id            string
+		width, height int
+		alpha         bool
+	}{
+		{photoID, 360, 180, false}, {upload(alice, pngData.String(), 201), 20, 40, true},
+		{upload(alice, gifData.String(), 201), 20, 40, false}, {upload(alice, string(webp), 201), 4, 2, false},
+	} {
+		var thumb string
+		for deadline := time.Now().Add(5 * time.Second); thumb == ""; {
+			if err := pool.QueryRow(ctx, "SELECT thumb_rel_path FROM cassetto_items WHERE id=$1", tc.id).Scan(&thumb); err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("thumbnail not generated", tc.width)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("missing JPEG")
+		json.Unmarshal(call("POST", root+"tickets", alice, `{"op":"thumb","target":"`+tc.id+`"}`, 200).Body.Bytes(), &link)
+		res := call("GET", link.URL, alice, "", 200)
+		img, err := jpeg.Decode(res.Body)
+		if err != nil || res.Header().Get("Content-Type") != "image/jpeg" || img.Bounds().Dx() != tc.width || img.Bounds().Dy() != tc.height {
+			t.Fatal("invalid JPEG thumbnail", tc.width, err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if tc.alpha {
+			r, g, b, _ := img.At(0, 0).RGBA()
+			if r>>8 < 240 || g>>8 < 240 || b>>8 < 240 || r>>8 > 249 {
+				t.Fatal("expected neutral background")
+			}
+		}
 	}
 	if _, err := exec.LookPath("rclone"); err != nil {
 		return

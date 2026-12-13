@@ -18,17 +18,18 @@ import (
 const ops = "/api/internal/cassetto/"
 
 type config struct {
-	Connected bool   `json:"cloud_connected"`
-	Enabled   bool   `json:"sync_enabled"`
-	Zone      string `json:"timezone"`
-	Start     string `json:"window_start"`
-	End       string `json:"window_end"`
-	Rate      int    `json:"bwlimit_kbps"`
-	Cap       int64  `json:"hot_cache_cap_gb"`
-	Payload   string `json:"rclone_conf,omitempty"`
-	Sealed    []byte `json:"encrypted_rclone_conf,omitempty"`
-	capBytes  int64
-	encrypted []byte
+	HasSavedRemote bool   `json:"has_saved_remote"`
+	Connected      bool   `json:"cloud_connected"`
+	Enabled        bool   `json:"sync_enabled"`
+	Zone           string `json:"timezone"`
+	Start          string `json:"window_start"`
+	End            string `json:"window_end"`
+	Rate           int    `json:"bwlimit_kbps"`
+	Cap            int64  `json:"hot_cache_cap_gb"`
+	Payload        string `json:"rclone_conf,omitempty"`
+	Sealed         []byte `json:"encrypted_rclone_conf,omitempty"`
+	capBytes       int64
+	encrypted      []byte
 }
 
 func (h *Handler) config(ctx context.Context) (config, error) {
@@ -135,11 +136,14 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request) {
 			h.cancel()
 		}
 	}
+	c.HasSavedRemote = len(c.encrypted) > 0
+	c.Payload = ""
+	c.Sealed = nil
 	httpx.JSON(w, 200, c)
 }
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
-	data, err := one(r.Context(), h.db, `SELECT cloud_connected,sync_enabled,timezone,window_start,window_end,bwlimit_kbps,hot_cache_cap_bytes,last_sync_started_at,last_sync_finished_at,last_sync_status,last_sync_error,
+	data, err := one(r.Context(), h.db, `SELECT cloud_connected,sync_enabled,timezone,window_start,window_end,bwlimit_kbps,hot_cache_cap_bytes,coalesce(octet_length(encrypted_rclone_conf),0)>0 AS has_saved_remote,last_sync_started_at,last_sync_finished_at,last_sync_status,last_sync_error,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='staged') staged,
  (SELECT min(created_at) FROM cassetto_items WHERE sync_state='staged') oldest_staged_at,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='error') errors,

@@ -256,6 +256,12 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := ws(r)
+	h.files.RLock()
+	defer h.files.RUnlock()
+	if !h.workspaceExists(r.Context(), owner) {
+		httpx.Error(w, 409, "workspace unavailable")
+		return
+	}
 	raw := random(16)
 	raw[6] = raw[6]&0x0f | 0x40
 	raw[8] = raw[8]&0x3f | 0x80
@@ -306,7 +312,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if mime == "image/jpeg" && !duplicate {
+	if !duplicate && (mime == "image/jpeg" || mime == "image/png" || mime == "image/gif" || mime == "image/webp") {
 		h.queueThumb()
 	}
 	httpx.JSON(w, status, map[string]any{"duplicate": duplicate, "item": item})
@@ -336,4 +342,36 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	w.WriteHeader(204)
+}
+
+// Finalization and deletion serialize so a late upload or thumbnail cannot
+// recreate a removed workspace after its database transaction commits.
+func (h *Handler) workspaceExists(ctx context.Context, id string) bool {
+	var exists bool
+	return h.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=$1 AND kind='personal')", id).Scan(&exists) == nil && exists
+}
+
+func (h *Handler) RemoveWorkspace(id string) error {
+	if !httpx.UUID(id) {
+		return errors.New("invalid workspace")
+	}
+	h.files.Lock()
+	defer h.files.Unlock()
+	var result error
+	for _, sub := range []string{"hot", "thumbs"} {
+		dir := filepath.Join(h.dir, sub, id)
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		for _, entry := range entries {
+			result = errors.Join(result, h.unlink(filepath.Join(dir, entry.Name())))
+		}
+		result = errors.Join(result, os.Remove(dir))
+	}
+	return result
 }
