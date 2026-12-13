@@ -34,6 +34,8 @@ func FromContext(ctx context.Context) Workspace {
 	return ws
 }
 
+func (h *Handler) PersonalEnabled() bool { return h.enabled }
+
 func (h *Handler) Workspace(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mode := r.Header.Get("X-Workspace")

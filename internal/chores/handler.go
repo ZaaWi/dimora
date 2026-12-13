@@ -27,8 +27,9 @@ type resourceStore interface {
 }
 
 type Handler struct {
-	store resourceStore
-	now   func() time.Time
+	ExtraAlerts func(context.Context, int64) []AlertEvent
+	store       resourceStore
+	now         func() time.Time
 }
 
 func NewHandler(store resourceStore) *Handler { return &Handler{store: store, now: time.Now} }
@@ -223,6 +224,9 @@ func (h *Handler) Alerts(w http.ResponseWriter, r *http.Request) {
 			Message:   "Chore \"" + task.Title + "\" was due " + task.NextDueAt.UTC().Format(time.RFC3339) + " and is still open",
 			Timestamp: due,
 		})
+	}
+	if h.ExtraAlerts != nil {
+		alerts = append(alerts, h.ExtraAlerts(r.Context(), since)...)
 	}
 	sort.Slice(alerts, func(i, j int) bool {
 		if alerts[i].Timestamp != alerts[j].Timestamp {

@@ -112,6 +112,10 @@ export default function Overview() {
           </div>
         </Tile>
 
+        <Tile title="Cassetto" to="cassetto">
+          {app.authenticated ? <p>Back up phone photos, videos and files in your private vault.</p> :
+            <button className="btn ghost" onClick={app.openSignIn}><LockIcon /> Sign in to open your vault</button>}
+        </Tile>
         <Tile title="Vitals" to="vitals">
           {app.authenticated ? (
             summary ? (

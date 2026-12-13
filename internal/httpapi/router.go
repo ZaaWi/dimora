@@ -10,6 +10,7 @@ import (
 
 	"home-keep/internal/auth"
 	"home-keep/internal/botany"
+	"home-keep/internal/cassetto"
 	"home-keep/internal/chores"
 	"home-keep/internal/httpx"
 	"home-keep/internal/inventory"
@@ -17,6 +18,7 @@ import (
 )
 
 type Options struct {
+	Cassetto            *cassetto.Handler
 	Build               string
 	PublicOrigin        string
 	PublicHost          string
@@ -53,6 +55,10 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 
 	api := http.NewServeMux()
 	accounts.RegisterRoutes(api)
+	if options.Cassetto != nil {
+		options.Cassetto.Register(api, accounts)
+		tasks.ExtraAlerts = options.Cassetto.Alerts
+	}
 	workspaces := accounts.Workspace(domains)
 	api.Handle("/api/v1/botany/", workspaces)
 	api.Handle("/api/v1/inventory/", workspaces)
@@ -61,7 +67,8 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 	api.HandleFunc("GET /api/alerts", tasks.Alerts)
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		allowedOrigin := options.PublicOrigin
-		allowedHost := strings.EqualFold(r.Host, options.PublicHost) || alertHost(r, options.AlertHosts)
+		internal := options.Cassetto != nil && options.Cassetto.OpsHost(r)
+		allowedHost := internal || strings.EqualFold(r.Host, options.PublicHost) || alertHost(r, options.AlertHosts)
 		if !allowedHost {
 			for _, alias := range options.PublicOriginAliases {
 				if strings.EqualFold(r.Host, alias.Host) {
@@ -80,9 +87,16 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 			httpx.Error(w, http.StatusForbidden, "cross-origin API requests are disabled")
 			return
 		}
-		if strings.HasPrefix(options.PublicOrigin, "https://") && r.TLS == nil &&
+		if !internal && strings.HasPrefix(options.PublicOrigin, "https://") && r.TLS == nil &&
 			(len(r.Header.Values("X-Forwarded-Proto")) != 1 || r.Header.Get("X-Forwarded-Proto") != "https") {
 			httpx.Error(w, http.StatusForbidden, "HTTPS required")
+			return
+		}
+		if options.Cassetto != nil && cassetto.Streaming(r) {
+			controller := http.NewResponseController(w)
+			_ = controller.SetReadDeadline(time.Time{})
+			_ = controller.SetWriteDeadline(time.Time{})
+			api.ServeHTTP(w, r)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)

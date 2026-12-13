@@ -1,6 +1,6 @@
 # Dimora architecture
 
-Dimora is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores and Vitals through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
+Dimora is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores, Vitals and Cassetto through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
 
 ## Workspaces and authentication
 
@@ -15,7 +15,7 @@ Home mode grants read and write access to clients on the trusted LAN, including 
 
 Personal mode supports self-registration, login, session inspection and logout. Registration transactionally creates a user, their Personal workspace and their first session. PostgreSQL stores bcrypt password hashes and digests of random 256-bit session tokens. `SESSION_SECRET` keys the digests with HMAC-SHA-256 when configured. Sessions expire after seven days and logout revokes the supplied token. The auth handler bounds the number of concurrent password operations. Personal mode supports HTTP on loopback for local development. The LAN deployment explicitly sets `PERSONAL_ALLOW_INSECURE_HTTP=true` for its trusted LAN, where passwords and bearer tokens travel unencrypted. HTTPS deployments use an HTTPS public origin and Traefik's trusted forwarded scheme.
 
-Every domain query scopes resources to the workspace resolved by middleware. Clients select a mode and the server resolves the actual workspace ID. Composite foreign keys bind child records and inventory location references to their workspace. Requests using another workspace's record ID return 404. Lists return JSON arrays and accept `limit` (default 50, maximum 100) and `offset` (default 0). Body-bearing writes require `application/json`. API responses use `Cache-Control: no-store` and carry `X-HomeKeep-Build`.
+Every domain query scopes resources to the workspace resolved by middleware. Clients select a mode and the server resolves the actual workspace ID. Composite foreign keys bind child records and inventory location references to their workspace. Requests using another workspace's record ID return 404. Lists return JSON arrays and accept `limit` (default 50, maximum 100) and `offset` (default 0). Outside the multipart upload route, body-bearing writes require `application/json`. API responses use `Cache-Control: no-store` and carry `X-HomeKeep-Build`.
 
 | Method and path | Contract |
 | --- | --- |
@@ -59,6 +59,27 @@ The climate client reads `/api/state`, `/api/status` and `/api/history` at `http
 
 Collections and items support the same CRUD methods and success codes as Botany. Put an item with the new absolute quantity to replace its stock count. Apply a delta for a relative adjustment that preserves concurrent increments or decrements. Each successful delta request applies once. Search uses a generated `tsvector` and GIN indexes for full-text and tags, plus B-tree indexes for workspace/location and low-stock lists.
 
+## Cassetto
+
+The private phone vault lives at `#/cassetto`. Every route under `/api/v1/cassetto/` requires a Personal session. Shared items and the contents of explicitly shared albums are readable by **all signed-in accounts** in this installation, including newly registered accounts. Only owners can change or delete them. For media and ZIP downloads the ticket issuer sets a ten-minute, HttpOnly, same-site session cookie scoped to Cassetto. Native requests must pass session resolution, HMAC validation, expiry, workspace and current sharing checks.
+
+Upload one multipart `file` per request to `items/upload`. Optional fields are `album_id` and RFC 3339 `taken_at`. A 201 means a local original and metadata have been saved. A 200 with `duplicate` means that workspace already holds the digest. A phone offload can leave a single server copy until cloud verification. Keep important originals until the cloud copy is confirmed. The gallery uses JPEG previews for JPEG input up to 50 megapixels. Other formats retain their originals and use a type indicator. Deleting a vault item removes the index and local files. Existing encrypted remote objects remain on the provider.
+
+The single replica uses a 40 GiB local-path volume on vaio-server. Keep `CASSETTO_PVC_BYTES` aligned with the claim if resizing. Uploads stop at 85% usage. The 28 GiB hot-cache target applies only when verified originals can be evicted. A backlog can therefore exceed the target. The worker retries staged and failed transfers once per minute within the configured window and cancels scheduled transfers at the end. Explicit reads, connection tests and manual sync can use LTE outside that window.
+
+### LabOps contract
+
+Use the internal Service host and the shared bearer token from the two strict-scope SealedSecrets. The endpoints under `/api/internal/cassetto/` use the following contract.
+
+| Method and path | Behaviour |
+| --- | --- |
+| `GET status` | Aggregate counts, byte budgets, policy and last run |
+| `GET config` | Policy without credentials |
+| `PUT config` | Partial updates to `sync_enabled`, `cloud_connected`, `timezone`, `window_start`, `window_end`, `bwlimit_kbps`, `hot_cache_cap_gb` and optional write-only remote configuration |
+| `POST actions` | Set `action` to `test_remote`, `sync_now` or `evict_cache`. Queued actions return 202. |
+
+Supply a complete rclone INI including a `[cassetto-crypt]` crypt remote and its backing remote. The provider must support checksums for `cryptcheck`. Use `encrypted_rclone_conf` for a base64 AES-256-GCM envelope containing a 12-byte nonce, ciphertext and tag, without additional authenticated data. The key is SHA-256 of the UTF-8 prefix `cassetto:rclone:v1:` followed by the session secret. The alternative `rclone_conf` string travels in clear over HTTP and is encrypted on receipt. Use it only over a protected transport. Save the original rclone configuration securely and re-provision it when rotating `SESSION_SECRET`. Changing crypt credentials or target can strand cloud-only files. Back up PostgreSQL and the volume together.
+
 ## Local development and verification
 
 Use Go 1.26 or later. Dependencies are vendored for offline builds and tests.
@@ -75,7 +96,7 @@ DATABASE_URL='postgres://home_keep:dev-password@127.0.0.1:5432/home_keep?sslmode
   go test -count=1 -run '^TestPostgreSQLAPI$' ./internal/httpapi
 ```
 
-For a local server, provision an empty `home_keep` database owned by the `home_keep` login. Run `PG_PASSWORD='<local password>' PERSONAL_ENABLED=true go run ./cmd/server` and call `http://localhost:8080/api/v1/workspace`. The expected Host for local API requests is `localhost:8080`; use `PUBLIC_ORIGIN=http://127.0.0.1:8080` for clients that connect by IP.
+For a local server, provision an empty `home_keep` database owned by the `home_keep` login. Run `CASSETTO_DATA_DIR="$HOME/.local/share/cassetto" PG_PASSWORD='<local password>' PERSONAL_ENABLED=true go run ./cmd/server` and call `http://localhost:8080/api/v1/workspace`. The expected Host for local API requests is `localhost:8080`; use `PUBLIC_ORIGIN=http://127.0.0.1:8080` for clients that connect by IP.
 
 | Settings | Defaults |
 | --- | --- |
@@ -85,15 +106,17 @@ For a local server, provision an empty `home_keep` database owned by the `home_k
 | `DATABASE_URL` | Uses the `PG_*` settings when unset |
 | `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER` | `127.0.0.1`, `5432`, `home_keep`, `home_keep` |
 | `PG_PASSWORD`, `PG_SSLMODE` | Unset password and `disable` for the preflight's cluster-local connection |
-| `SESSION_SECRET` | Optional session HMAC key, at least 32 bytes when set |
+| `SESSION_SECRET` | At least 32 bytes, required for Cassetto tickets and cloud configuration |
 | `HOME_KEEP_ADMIN_USER`, `HOME_KEEP_ADMIN_PASS` | Optional pair that creates a bootstrap account if its username is available |
 | `REDIS_ADDR`, `REDIS_USER`, `REDIS_PASSWORD` | Cache disabled, `home-keep`, unset password |
 | `IOT_API_URL` | `http://api-server:8080` |
 | `ALERT_HOSTS` | Empty list |
+| `CASSETTO_DATA_DIR`, `CASSETTO_PVC_BYTES` | Writable directory `/data/cassetto`, 42949672960 |
+| `CASSETTO_OPS_HOSTS`, `CASSETTO_OPS_TOKEN` | Empty by default, disabling ops access |
 
 ## Cluster deployment
 
-The manifests target `vaio-server` and run the Go binary as UID and GID 65532 under restricted Pod Security. CI builds and publishes the AMD64 and ARM64 image to GHCR and updates the deployment to the source commit tag. Apply `Secret/home-keep-secrets` directly to the cluster with `DATABASE_URL`, `SESSION_SECRET`, `HOME_KEEP_ADMIN_USER` and `HOME_KEEP_ADMIN_PASS`. PostgreSQL runs at `postgres.database.svc.cluster.local:5432`. The namespace carries `homelab/database-access: "true"`. NetworkPolicy admits Traefik, Signal Bot and LabOps on TCP 8080 and allows CoreDNS, PostgreSQL, Redis and the pi-mix API as egress peers. `ALERT_HOSTS` allows pollers to use the in-cluster service hostname for `/api/alerts`.
+The manifests target `vaio-server` and run the Go binary as UID and GID 65532 under restricted Pod Security. CI builds and publishes the AMD64 and ARM64 image to GHCR and updates the deployment to the source commit tag. The vault supplies `Secret/home-keep-secrets` in the Argo CD destination namespace `dimora`. PostgreSQL runs at `postgres.database.svc.cluster.local:5432`. NetworkPolicy admits Traefik, Signal Bot and LabOps on TCP 8080 and allows CoreDNS, PostgreSQL, Redis the pi-mix API and public HTTPS as egress peers. `ALERT_HOSTS` allows pollers to use the in-cluster service hostname for `/api/alerts`.
 
 The standard Traefik Ingress matches `dimora.pi` and `home-keep.pi` on the `web` entrypoint. Resolve both hostnames to `192.168.10.189` on LAN clients. For HTTPS, terminate TLS at Traefik using a certificate valid for both hosts, set `PUBLIC_ORIGIN=https://dimora.pi` and `PUBLIC_ORIGIN_ALIASES=https://home-keep.pi`, and remove the HTTP opt-in. The existing LabOps CA is name-constrained to `labops.pi`.
 

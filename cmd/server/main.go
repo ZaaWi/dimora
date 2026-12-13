@@ -13,6 +13,7 @@ import (
 	"home-keep/internal/auth"
 	"home-keep/internal/botany"
 	"home-keep/internal/cache"
+	"home-keep/internal/cassetto"
 	"home-keep/internal/chores"
 	"home-keep/internal/config"
 	"home-keep/internal/db"
@@ -60,7 +61,11 @@ func run(ctx context.Context) error {
 		slog.Info("Bootstrap account checked", "username", cfg.AdminUser, "created", created)
 	}
 	climate := botany.NewClimateClient(cfg.IoTURL, redis)
-	handler := httpapi.New(httpapi.Options{
+	vault, err := cassetto.New(ctx, pool, cfg.SessionSecret)
+	if err != nil {
+		return err
+	}
+	handler := httpapi.New(httpapi.Options{Cassetto: vault,
 		Build: build, PublicOrigin: cfg.PublicOrigin, PublicHost: cfg.PublicHost, CheckReady: pool.Ping,
 		Static: web.Dist(), AlertHosts: cfg.AlertHosts, PublicOriginAliases: cfg.PublicOriginAliases,
 	}, auth.NewHandler(accounts, cfg.PersonalEnabled), botany.NewHandler(botany.NewStore(pool), climate),

@@ -8,6 +8,7 @@ import Overview from './modules/Overview';
 import Botany from './modules/Botany';
 import Inventory from './modules/Inventory';
 import Chores from './modules/Chores';
+import Cassetto from './modules/Cassetto';
 import Vitals from './modules/Vitals';
 import QuickSearch from './QuickSearch';
 
@@ -16,6 +17,7 @@ const ROUTES = [
   { id: 'botany', label: 'Botany', icon: '❀' },
   { id: 'inventory', label: 'Inventory', icon: '▦' },
   { id: 'chores', label: 'Chores', icon: '✓' },
+  { id: 'cassetto', label: 'Cassetto', icon: '▤' },
   { id: 'vitals', label: 'Vitals', icon: '♥' },
 ];
 
@@ -161,6 +163,9 @@ export default function App() {
     case 'chores':
       view = <Chores key="chores" />;
       break;
+    case 'cassetto':
+      view = <Cassetto />;
+      break;
     case 'vitals':
       view = <Vitals key="vitals" />;
       break;
@@ -212,8 +217,8 @@ export default function App() {
                 {r.icon}
               </span>
               {r.label}
-              {r.id === 'vitals' && !authenticated ? (
-                <span className="lock" title="Sign in to use Vitals">
+              {(r.id === 'vitals' || r.id === 'cassetto') && !authenticated ? (
+                <span className="lock" title={'Sign in to use ' + r.label}>
                   <LockIcon />
                 </span>
               ) : null}

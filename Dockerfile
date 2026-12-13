@@ -19,8 +19,8 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpath -ldflags="-s -w -X main.build=${BUILD}" -o /home-keep ./cmd/server
 
-FROM scratch
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates tzdata rclone
 COPY --from=build /home-keep /home-keep
 USER 65532:65532
 EXPOSE 8080

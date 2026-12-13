@@ -5,7 +5,7 @@ import { Modal, useApp } from './ui';
 
 interface Result {
   key: string;
-  kind: 'Plant' | 'Item' | 'Chore' | 'Grocery' | 'Workout';
+  kind: 'Plant' | 'Item' | 'Chore' | 'Grocery' | 'Workout' | 'Cassetto';
   title: string;
   detail: string;
   route: string;
@@ -16,6 +16,7 @@ export default function QuickSearch({ open, onClose }: { open: boolean; onClose:
   const app = useApp();
   const [query, setQuery] = useState('');
   const [records, setRecords] = useState<Result[]>([]);
+  const [files, setFiles] = useState<Result[]>([]);
   const [loading, setLoading] = useState(false);
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -43,6 +44,7 @@ export default function QuickSearch({ open, onClose }: { open: boolean; onClose:
       groups[2].forEach((t) => all.push({ key: 't' + t.id, kind: 'Chore', title: t.title, detail: t.category, route: 'chores' }));
       groups[3].forEach((g) => all.push({ key: 'g' + g.id, kind: 'Grocery', title: g.name, detail: g.checked ? 'in basket' : 'to buy', route: 'chores' }));
       (groups[4] as Workout[]).forEach((w) => all.push({ key: 'w' + w.id, kind: 'Workout', title: w.title, detail: w.workout_type + ' · ' + w.duration_min + ' min', route: 'vitals' }));
+      if (app.authenticated) all.unshift({ key: 'cassetto', kind: 'Cassetto', title: 'Cassetto', detail: 'Private photos, videos, documents and albums', route: 'cassetto' });
       setRecords(all);
       setLoading(false);
     });
@@ -53,14 +55,31 @@ export default function QuickSearch({ open, onClose }: { open: boolean; onClose:
     };
   }, [open, scopes, app.authenticated]);
 
+  useEffect(() => {
+    setFiles([]);
+    if (!open || !app.authenticated || !query.trim()) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      request<{ id: string; original_filename: string; media_kind: string }[]>(
+        'GET', '/api/v1/cassetto/items?limit=10&q=' + encodeURIComponent(query.trim()), 'personal',
+      ).then((items) => {
+        if (live) setFiles(items.map((file) => ({
+          key: 'c' + file.id, title: file.original_filename, kind: 'Cassetto',
+          detail: file.media_kind, route: 'cassetto?item=' + file.id,
+        })));
+      }, () => undefined);
+    }, 250);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [open, app.authenticated, app.username, query]);
+
   const results = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const hits = records.filter((r) => {
       const hay = (r.title + ' ' + r.detail + ' ' + r.kind).toLowerCase();
       return words.every((w) => hay.indexOf(w) >= 0);
     });
-    return hits.slice(0, 30);
-  }, [records, query]);
+    return (app.authenticated ? files.concat(hits) : hits.filter(r => r.kind !== 'Cassetto')).slice(0, 30);
+  }, [records, query, files, app.authenticated]);
 
   const choose = (r: Result) => {
     onClose();

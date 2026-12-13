@@ -9,6 +9,7 @@ metadata:
     app.kubernetes.io/managed-by: argocd
 spec:
   replicas: 1
+  strategy: { type: Recreate }
   selector:
     matchLabels:
       app.kubernetes.io/name: home-keep
@@ -57,7 +58,20 @@ spec:
             - name: IOT_API_URL
               value: http://api-server.pi-mix.svc.cluster.local:8080
             - name: ALERT_HOSTS
-              value: home-keep.home-keep.svc.cluster.local:8080
+              value: home-keep.dimora.svc.cluster.local:8080
+            - name: CASSETTO_OPS_HOSTS
+              value: home-keep.dimora.svc.cluster.local:8080
+            - name: CASSETTO_DATA_DIR
+              value: /data/cassetto
+            - name: RCLONE_TEMP_DIR
+              value: /tmp
+            - name: XDG_CACHE_HOME
+              value: /tmp
+          volumeMounts:
+            - name: vault
+              mountPath: /data/cassetto
+            - name: tmp
+              mountPath: /tmp
           ports:
             - name: http
               containerPort: 8080
@@ -80,7 +94,15 @@ spec:
             timeoutSeconds: 2
           resources:
             requests:
-              cpu: 25m
-              memory: 48Mi
-            limits:
+              cpu: 50m
               memory: 128Mi
+            limits:
+              memory: 768Mi
+              cpu: 1000m
+      volumes:
+        - name: vault
+          persistentVolumeClaim:
+            claimName: cassetto-hot-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
