@@ -141,6 +141,7 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	data, err := one(r.Context(), h.db, `SELECT cloud_connected,sync_enabled,timezone,window_start,window_end,bwlimit_kbps,hot_cache_cap_bytes,last_sync_started_at,last_sync_finished_at,last_sync_status,last_sync_error,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='staged') staged,
+ (SELECT min(created_at) FROM cassetto_items WHERE sync_state='staged') oldest_staged_at,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='error') errors,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='syncing') syncing,
  (SELECT coalesce(sum(size_bytes),0)::bigint FROM cassetto_items WHERE sync_state IN ('staged','error')) staged_bytes,
