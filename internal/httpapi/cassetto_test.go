@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,10 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 		t.Fatal("dedup isolation")
 	}
 	second := upload(alice, "xyz", 201)
-	call("GET", root+"summary", alice, "", 200)
+	summary := call("GET", root+"summary", alice, "", 200).Body.String()
+	if strings.Contains(summary, "server_disk") || !strings.Contains(summary, `"staging_used_bytes":9`) || !strings.Contains(summary, `"local_bytes":6`) {
+		t.Fatal(summary)
+	}
 
 	var applied bool
 	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM schema_migrations WHERE version='migrations/009_cassetto_metadata.sql')").Scan(&applied); err != nil || !applied {
@@ -125,7 +129,10 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	call("GET", root+"items?page=0", alice, "", 400)
 	call("PATCH", root+"items/"+first, bob, `{"note":"forbidden"}`, 404)
 	call("PATCH", root+"items/"+first, alice, `{"tags":["bad tag"]}`, 400)
-	call("PATCH", root+"items/"+first, alice, `{"note":" Invoice ","tags":[" Receipt ","RECEIPT"]}`, 200)
+	savedItem := call("PATCH", root+"items/"+first, alice, `{"note":" Invoice ","tags":[" Receipt ","RECEIPT"]}`, 200).Body.String()
+	if !strings.Contains(savedItem, `"note":"Invoice"`) || !strings.Contains(savedItem, `"tags":["receipt"]`) {
+		t.Fatal(savedItem)
+	}
 	check("q=voiCE", 1, first)
 	check("q=CEIP", 1, first)
 	batch := `{"item_ids":["` + first + `","` + second + `"],"add":[" Bill "],"remove":["trip"]}`
@@ -138,6 +145,31 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 		t.Fatal("tag counts")
 	}
 
+	type usage struct {
+		Tag   string
+		Count int
+	}
+	assertTags := func(token string, want ...usage) {
+		t.Helper()
+		var got []usage
+		raw := call("GET", root+"tags", token, "", 200).Body.Bytes()
+		if json.Unmarshal(raw, &got) != nil || got == nil || !slices.Equal(got, want) {
+			t.Fatalf("tags %s, want %v", raw, want)
+		}
+	}
+	assertTags(alice, usage{"bill", 2}, usage{"receipt", 1})
+	call("PATCH", root+"tags/bill", alice, `{"tag":"bad tag"}`, 400)
+	call("PATCH", root+"tags/bill", alice, `{"tag":" Receipt "}`, 204)
+	assertTags(alice, usage{"receipt", 2})
+	check("tag=receipt", 2, "")
+	if strings.Contains(call("GET", root+"items?id="+first, alice, "", 200).Body.String(), `"receipt","receipt"`) {
+		t.Fatal("duplicate after merge")
+	}
+	call("PATCH", root+"tags/receipt", alice, `{"tag":"trip"}`, 204)
+	call("DELETE", root+"tags/trip", alice, "", 204)
+	assertTags(alice)
+	assertTags(bob, usage{"trip", 1})
+	check("q=Invoice", 1, first)
 	var album struct{ ID string }
 	json.Unmarshal(call("POST", root+"albums", alice, `{"name":"Trip"}`, 201).Body.Bytes(), &album)
 	call("GET", root+"albums", alice, "", 200)
@@ -239,7 +271,7 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	check("storage=server", 1, second)
 	check("storage=queued", 0, "")
 	stats := call("GET", root+"summary", alice, "", 200).Body.String()
-	for _, part := range []string{`"cloud_bytes":6`, `"local_items":1`, `"queued_items":0`, `"server_disk_free_bytes":`, `"hot_cache_cap_bytes":6`} {
+	for _, part := range []string{`"cloud_bytes":6`, `"local_items":1`, `"queued_items":0`, `"staging_used_bytes":6`, `"staging_available_bytes":0`, `"hot_cache_cap_bytes":6`} {
 		if !strings.Contains(stats, part) {
 			t.Fatal(stats)
 		}

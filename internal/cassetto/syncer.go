@@ -197,6 +197,9 @@ func (h *Handler) cycle(parent context.Context, action string) {
 		ctx, stop = context.WithDeadline(ctx, end)
 		defer stop()
 	}
+	// Leave room for the next batch during a sync window, even when
+	// preflight has kept uploads just below the cap. Only verified copies qualify.
+	c.capBytes = c.capBytes * 7 / 10
 	var queued bool
 	if h.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM cassetto_items WHERE sync_state IN ('staged','error','syncing'))").Scan(&queued) != nil || !queued {
 		return

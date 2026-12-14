@@ -32,8 +32,8 @@ interface Summary {
   local_bytes: number;
   cloud_items: number;
   cloud_bytes: number;
-  server_disk_free_bytes: number;
-  server_disk_total_bytes: number;
+  staging_available_bytes: number;
+  staging_used_bytes: number;
   hot_cache_cap_bytes: number;
   tags: { tag: string; count: number }[];
   cloud_connected: boolean;
@@ -78,7 +78,9 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
   const [tags, setTags] = useState('');
   const [note, setNote] = useState('');
   const [batch, setBatch] = useState({ count: 0, done: 0, duplicate: 0, name: '', percent: 0, error: '' });
-  const busy = batch.done < batch.count && !batch.error;
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState('');
+  const busy = checking || (batch.done < batch.count && !batch.error);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -89,6 +91,32 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
   async function start(files: File[]) {
     onBusy(true);
     const userID = currentUserID();
+    setChecking(true);
+    setNotice('');
+    setBatch({ count: 0, done: 0, duplicate: 0, name: '', percent: 0, error: '' });
+    try {
+      const selected = files.reduce((n, f) => n + f.size, 0);
+      const { staging_available_bytes: available } = await api<Summary>('summary');
+      if (!Number.isFinite(available)) throw new Error();
+      if (selected > available) {
+        const size = (n: number) => fileSize(n) + (n >= 1000 ? ' (' + n.toLocaleString() + ' bytes)' : '');
+        setNotice(
+          size(selected) +
+            ' selected · ' +
+            size(available) +
+            ' available before next sync. Choose fewer files or try again after sync.',
+        );
+        onBusy(false);
+        refresh();
+        return;
+      }
+    } catch {
+      setNotice('Could not check available space. Please try again.');
+      onBusy(false);
+      return;
+    } finally {
+      setChecking(false);
+    }
     let duplicate = 0;
     for (let i = 0; i < files.length; i++) {
       if (!mounted.current) return;
@@ -177,13 +205,18 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
         {busy ? 'Keep this page open until saving finishes.' : 'Drop photos, videos or documents here'}
       </div>
       <div aria-live="polite">
-        {busy && (
-          <div className="cas-progress">
-            {batch.name} · {batch.percent}%
-            <progress aria-label="Current file" max={100} value={batch.percent} />
-            {batch.done} of {batch.count} saved
-            <progress aria-label="Batch" max={batch.count * 100} value={batch.done * 100 + batch.percent} />
-          </div>
+        {notice && <p role="alert">{notice}</p>}
+        {checking ? (
+          <p>Checking available space…</p>
+        ) : (
+          busy && (
+            <div className="cas-progress">
+              {batch.name} · {batch.percent}%
+              <progress aria-label="Current file" max={100} value={batch.percent} />
+              {batch.done} of {batch.count} saved
+              <progress aria-label="Batch" max={batch.count * 100} value={batch.done * 100 + batch.percent} />
+            </div>
+          )
         )}
         {batch.duplicate > 0 && <p>{batch.duplicate} already saved · skipped</p>}
         {batch.error ? (
@@ -239,12 +272,10 @@ function splitTags(value: string) {
 }
 function location(item: Item) {
   if (item.sync_state === 'synced' || item.sync_state === 'cloud_only')
-    return item.on_server ? 'Cloud + Server' : 'Cloud only';
-  if (!item.on_server) return 'Unavailable';
-  if (item.sync_state === 'staged') return 'Queued on server';
-  return item.sync_state === 'error' ? 'Server · Sync failed' : 'Server · Syncing';
+    return item.on_server ? 'Cloud + Local' : 'Cloud Only';
+  return 'Waiting to Sync';
 }
-const deletion = 'Delete selected originals from server? Encrypted cloud copies are retained.';
+const deletion = 'Delete these files from Cassetto? Existing cloud backups will remain.';
 function TextPreview({ url }: { url: string }) {
   const [text, setText] = useState('');
   useEffect(() => {
@@ -259,39 +290,127 @@ function TextPreview({ url }: { url: string }) {
   }, [url]);
   return text ? <pre>{text}</pre> : null;
 }
-function Inspector({
-  item,
-  url,
+type Library = Summary['tags'];
+function TagManager({
+  library,
   close,
   refresh,
 }: {
-  item: Item;
-  url: string;
+  library: Library;
   close: () => void;
   refresh: () => void;
 }) {
-  const [tags, setTags] = useState(item.tags);
-  const [draft, type] = useState('');
-  const [note, setNote] = useState(item.note);
   const [busy, lock] = useState(false);
   const [error, fail] = useState('');
-  function merge() {
-    return Array.from(new Set(tags.concat(splitTags(draft))));
+  async function change(tag: string, remove: boolean) {
+    const next = remove
+      ? ''
+      : window
+          .prompt('Rename “' + tag + '” across your library', tag)
+          ?.trim()
+          .toLowerCase();
+    if (remove) {
+      if (!window.confirm('Remove “' + tag + '” from all items? Your files will stay in Cassetto.')) return;
+    } else if (!next || next === tag) return;
+    lock(true);
+    fail('');
+    try {
+      await api(
+        'tags/' + encodeURIComponent(tag),
+        remove ? 'DELETE' : 'PATCH',
+        remove ? undefined : { tag: next },
+      );
+      refresh();
+    } catch (e) {
+      fail(errorMessage(e));
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <Modal open className="cas-dialog" title="Manage Tags" onClose={close}>
+      <div className="cas-inspector">
+        <small>
+          {library.length
+            ? 'Changes apply to every item with this tag. Renaming to an existing tag combines them.'
+            : 'Add a tag to a file to see it here.'}
+        </small>
+        {library.map(({ tag, count }) => (
+          <div key={tag} className="cas-row cas-manage">
+            <strong>
+              {tag} ({count})
+            </strong>
+            <button className="btn sm" disabled={busy} onClick={() => change(tag, false)}>
+              Rename
+            </button>
+            <button className="btn sm danger" disabled={busy} onClick={() => change(tag, true)}>
+              Delete
+            </button>
+          </div>
+        ))}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </Modal>
+  );
+}
+
+function Inspector({
+  items,
+  url,
+  library,
+  close,
+  refresh,
+}: {
+  items: Item[];
+  url?: string;
+  library: Library;
+  close: () => void;
+  refresh: (saved?: Item) => void;
+}) {
+  const item = url ? items[0] : undefined;
+  const attached = Array.from(new Set(items.reduce<string[]>((all, i) => all.concat(i.tags), [])));
+  const common = attached.filter((t) => items.every((i) => i.tags.includes(t)));
+  const [tags, setTags] = useState(common);
+  const [mixed, setMixed] = useState(attached.filter((t) => !common.includes(t)));
+  const [draft, type] = useState('');
+  const [note, setNote] = useState(item?.note || '');
+  const [busy, lock] = useState(false);
+  const [error, fail] = useState('');
+  const choices = Array.from(new Set(library.map((t) => t.tag).concat(attached, tags)));
+  const search = draft.trim().toLowerCase();
+  function toggle(t: string) {
+    setTags(tags.includes(t) ? tags.filter((v) => v !== t) : tags.concat(t));
+    setMixed(mixed.filter((v) => v !== t));
+    type('');
   }
   function add() {
-    setTags(merge());
-    type('');
+    if (!search) return;
+    if (!/^[a-z0-9_-]{1,32}$/.test(search)) {
+      fail('Use 1–32 letters (a–z), digits, hyphens or underscores.');
+      return;
+    }
+    fail('');
+    if (!tags.includes(search)) toggle(search);
+    else type('');
   }
   async function submit(remove = false) {
     if (remove && !window.confirm(deletion)) return;
     lock(true);
     try {
-      await api(
-        'items/' + item.id,
-        remove ? 'DELETE' : 'PATCH',
-        remove ? undefined : { tags: merge(), note },
-      );
-      refresh();
+      let saved: Item | undefined;
+      if (item) {
+        saved = await api<Item>(
+          'items/' + item.id,
+          remove ? 'DELETE' : 'PATCH',
+          remove ? undefined : { tags, note },
+        );
+      } else {
+        const add = tags.filter((t) => !common.includes(t));
+        const remove = attached.filter((t) => !tags.includes(t) && !mixed.includes(t));
+        if (add.length || remove.length)
+          await api('items/batch-tags', 'POST', { item_ids: items.map((i) => i.id), add, remove });
+      }
+      refresh(saved);
       close();
     } catch (e) {
       fail(errorMessage(e));
@@ -302,47 +421,50 @@ function Inspector({
     <Modal
       open
       wide
-      title={item.original_filename}
+      className="cas-dialog"
+      title={item ? item.original_filename : 'Edit tags · ' + items.length + ' selected'}
       onClose={() => {
         if (!busy) close();
       }}
     >
       <div className="cas-inspector">
-        {item.media_kind === 'photo' ? (
-          <img src={url} alt={item.original_filename} />
-        ) : item.media_kind === 'video' ? (
-          <video src={url} playsInline controls />
-        ) : item.mime_type.startsWith('text/') ? (
-          <TextPreview url={url} />
-        ) : null}
-        <div className="cas-row">
-          <strong>{location(item)}</strong>
-          <span>{fileSize(item.size_bytes)}</span>
-          <a className="btn sm" href={url} download={item.original_filename}>
-            Download
-          </a>
-        </div>
-        <label>
-          Notes
-          <textarea
-            className="input"
-            rows={3}
-            maxLength={1000}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-          />
-        </label>
+        {item && url && (
+          <>
+            {item.media_kind === 'photo' ? (
+              <img src={url} alt={item.original_filename} />
+            ) : item.media_kind === 'video' ? (
+              <video src={url} playsInline controls />
+            ) : item.mime_type.startsWith('text/') ? (
+              <TextPreview url={url} />
+            ) : null}
+            <div className="cas-row">
+              <strong>{location(item)}</strong>
+              <span>{fileSize(item.size_bytes)}</span>
+              <a className="btn sm" href={url} download={item.original_filename}>
+                Download
+              </a>
+            </div>
+            <label>
+              Notes
+              <textarea
+                className="input"
+                rows={3}
+                maxLength={1000}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </label>
+          </>
+        )}
         <strong>Tags</strong>
+        {mixed.length > 0 && (
+          <small> · − means some files have this tag. Tap to add to all, twice to remove from all.</small>
+        )}
         <div className="cas-row">
-          {tags.map((t) => (
-            <button className="btn sm" key={t} onClick={() => setTags(tags.filter((v) => v !== t))}>
-              {t} ×
-            </button>
-          ))}
           <input
             className="input"
-            aria-label="Tags"
-            placeholder="Add tags"
+            aria-label="New tag"
+            placeholder="New tag"
             value={draft}
             onChange={(e) => type(e.target.value)}
             onKeyDown={(e) => {
@@ -352,20 +474,40 @@ function Inspector({
               }
             }}
           />
-          <button className="btn sm" disabled={!draft.trim()} onClick={add}>
+          <button className="btn sm" disabled={!search} onClick={add}>
             Add
           </button>
         </div>
-        <small>Up to 20 tags · 1–32 letters (a–z), digits, hyphens or underscores</small>
-        {error && <p role="alert">{error}</p>}
-        <div className="modal-actions">
+        <div className="cas-row cas-filters">
+          {choices
+            .filter((t) => t.includes(search))
+            .map((t) => (
+              <button
+                key={t}
+                className={'btn sm ' + (tags.includes(t) ? 'primary' : '')}
+                aria-pressed={mixed.includes(t) ? 'mixed' : tags.includes(t)}
+                onClick={() => toggle(t)}
+              >
+                {tags.includes(t) ? '✓ ' : mixed.includes(t) ? '− ' : ''}
+                {t}
+              </button>
+            ))}
+        </div>
+        <small>Up to 20 tags per item · 1–32 letters (a–z), digits, hyphens or underscores</small>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <div className="modal-actions">
+        {item && (
           <button className="btn danger" disabled={busy} onClick={() => submit(true)}>
             Delete
           </button>
-          <button className="btn primary" disabled={busy} onClick={() => submit()}>
-            Save
-          </button>
-        </div>
+        )}
+        <button className="btn" disabled={busy} onClick={close}>
+          Cancel
+        </button>
+        <button className="btn primary" disabled={busy} onClick={() => submit()}>
+          Save
+        </button>
       </div>
     </Modal>
   );
@@ -383,7 +525,8 @@ function Gallery() {
   const [pages, setPages] = useState(1);
   const [storage, setStorage] = useState('all');
   const [tag, setTag] = useState('');
-  const [batchTags, setBatchTags] = useState('');
+  const [batchTags, setBatchTags] = useState<Item[]>();
+  const [managing, manage] = useState(false);
   const [selected, select] = useState<string[]>([]);
   const [version, reload] = useState(0);
   const [preview, show] = useState<{ item: Item; url: string }>();
@@ -398,7 +541,7 @@ function Gallery() {
     select([]);
     setZip('');
     setPage(1);
-    setBatchTags('');
+    setBatchTags(undefined);
   };
   const report = (e: unknown) => app.toast(errorMessage(e), 'error');
   useEffect(() => {
@@ -472,7 +615,7 @@ function Gallery() {
       } else await api(path, method, body);
       select([]);
       setZip('');
-      setBatchTags('');
+      setBatchTags(undefined);
     } catch (e) {
       report(e);
     } finally {
@@ -523,29 +666,38 @@ function Gallery() {
           <div>
             <strong>Cloud Vault</strong>
             {summary.cloud_items} items · {fileSize(summary.cloud_bytes)}
-            {(!summary.cloud_connected || !summary.sync_enabled) && (
-              <span className="pill">{!summary.cloud_connected ? 'Disconnected' : 'Paused'}</span>
-            )}
-          </div>
-          <div>
-            <strong>Server Storage</strong>
-            {summary.local_items} items · {fileSize(summary.local_bytes)}
             <small>
-              {fileSize(summary.server_disk_free_bytes)} free on server ·{' '}
-              {fileSize(summary.hot_cache_cap_bytes)} cache cap
+              {summary.cloud_connected && summary.sync_enabled ? (
+                'Backed up & encrypted'
+              ) : (
+                <span className="pill">
+                  {summary.cloud_connected ? 'Cloud sync paused' : 'Cloud sync disconnected'}
+                </span>
+              )}
             </small>
           </div>
-          {!!summary.queued_items && (
-            <div>
-              <strong>Pending Sync</strong>
-              {summary.queued_items} queued · {fileSize(summary.queued_bytes)}
-            </div>
-          )}
+          <div>
+            <strong>Local Cache</strong>
+            {summary.local_items} items · {fileSize(summary.local_bytes)}
+            <small>{fileSize(summary.staging_available_bytes)} available before next sync</small>
+          </div>
+          <div>
+            <strong>Waiting to Sync</strong>
+            {summary.queued_items
+              ? summary.queued_items + ' items · ' + fileSize(summary.queued_bytes)
+              : 'All items synced'}
+          </div>
         </div>
+      )}
+      {summary && summary.staging_used_bytes > summary.hot_cache_cap_bytes * 0.7 && (
+        <p className="cas-saved" role="status">
+          {fileSize(summary.staging_available_bytes)} available before next sync. The next sync will back up
+          uploaded files to Cloud Vault and free space for more.
+        </p>
       )}
       {!(tab === 'Albums' && !album) && (
         <div className="cas-row cas-filters" role="group" aria-label="Storage">
-          {['All', 'On Cloud', 'On Server', 'Pending Sync'].map((label, i) => {
+          {['All', 'Cloud Vault', 'Local Cache', 'Waiting to Sync'].map((label, i) => {
             const key = ['all', 'cloud', 'server', 'queued'][i];
             return (
               <button
@@ -590,7 +742,27 @@ function Gallery() {
           />
         </div>
       )}
+      {(tab !== 'Albums' || album) && (
+        <div className="cas-row cas-filters cas-quick" role="group" aria-label="Quick tag filters">
+          {summary?.tags.map(({ tag: t }) => (
+            <button
+              className={'btn sm ' + (tag === t ? 'primary' : '')}
+              key={t}
+              aria-pressed={tag === t}
+              onClick={() => {
+                reset();
+                setTag(tag === t ? '' : t);
+              }}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="cas-row cas-filters" role="group" aria-label="Media">
+        <button className="btn sm" onClick={() => manage(true)}>
+          Manage Tags
+        </button>
         {tabs.map((t) => (
           <button
             key={t}
@@ -679,25 +851,12 @@ function Gallery() {
           {!!selected.length && (
             <fieldset disabled={busy || uploading} className="cas-row cas-tools">
               <legend>{selected.length} selected</legend>
-              <input
-                className="input"
-                aria-label="Batch tags"
-                placeholder="Tags, comma-separated"
-                value={batchTags}
-                onChange={(e) => setBatchTags(e.target.value)}
-              />
-              {['add', 'remove'].map((op) => (
-                <button
-                  key={op}
-                  className="btn sm"
-                  disabled={!batchTags.trim()}
-                  onClick={() =>
-                    mutate('items/batch-tags', 'POST', { item_ids: selected, [op]: splitTags(batchTags) })
-                  }
-                >
-                  {op === 'add' ? 'Add tags' : 'Remove tags'}
-                </button>
-              ))}
+              <button
+                className="btn sm"
+                onClick={() => setBatchTags(items.filter((i) => selected.includes(i.id)))}
+              >
+                Edit tags
+              </button>
               <select
                 className="input"
                 aria-label="Move to Album"
@@ -808,11 +967,18 @@ function Gallery() {
           </div>
         </>
       )}
-      {preview && (
+      {managing && <TagManager library={summary?.tags || []} close={() => manage(false)} refresh={refresh} />}
+      {(preview || batchTags) && (
         <Inspector
-          {...preview}
-          close={() => show(undefined)}
-          refresh={() => {
+          items={preview ? [preview.item] : batchTags || []}
+          url={preview?.url}
+          library={summary?.tags || []}
+          close={() => {
+            show(undefined);
+            setBatchTags(undefined);
+          }}
+          refresh={(saved) => {
+            if (saved) setItems((old) => old.map((i) => (i.id === saved.id ? saved : i)));
             select([]);
             setZip('');
             refresh();

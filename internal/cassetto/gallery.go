@@ -14,7 +14,52 @@ import (
 // The sync worker calls queued originals staged and evicted originals cloud_only.
 const cloud = "sync_state IN ('synced','cloud_only')"
 const local = "local_rel_path<>''"
-const queued = "sync_state='staged'"
+const queued = "sync_state IN ('staged','syncing','error')"
+
+const tagCounts = `SELECT tag,count(DISTINCT id) AS count FROM cassetto_items,unnest(tags) tag WHERE workspace_id=$1 GROUP BY tag`
+const libraryTags = `SELECT coalesce(json_agg(t ORDER BY count DESC,tag),'[]') AS tags FROM (` + tagCounts + `) t`
+
+func (h *Handler) tags(w http.ResponseWriter, r *http.Request) {
+	data, err := one(r.Context(), h.db, libraryTags, ws(r))
+	if err != nil {
+		httpx.StoreError(w, r, err)
+		return
+	}
+	httpx.JSON(w, 200, data["tags"])
+}
+
+func (h *Handler) changeTag(w http.ResponseWriter, r *http.Request) {
+	old := strings.ToLower(r.PathValue("tag"))
+	if !validTag.MatchString(old) {
+		httpx.Error(w, 400, "Invalid tag")
+		return
+	}
+	var replacement *string
+	if r.Method == "PATCH" {
+		var in struct {
+			Tag string `json:"tag"`
+		}
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
+		in.Tag = strings.ToLower(strings.TrimSpace(in.Tag))
+		if !validTag.MatchString(in.Tag) {
+			httpx.Error(w, 400, "Use 1–32 letters (a–z), digits, hyphens or underscores")
+			return
+		}
+		replacement = &in.Tag
+	}
+	_, err := h.db.Exec(r.Context(), `UPDATE cassetto_items SET tags=CASE
+ WHEN $3::text=$2 THEN tags
+ WHEN $3 IS NULL OR $3=ANY(tags) THEN array_remove(tags,$2)
+ ELSE array_replace(tags,$2,$3) END,updated_at=now()
+ WHERE workspace_id=$1 AND tags @> ARRAY[$2]::text[]`, ws(r), old, replacement)
+	if err != nil {
+		httpx.StoreError(w, r, err)
+		return
+	}
+	w.WriteHeader(204)
+}
 
 func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {
 	data, err := one(r.Context(), h.db, `SELECT count(*) total_items,coalesce(sum(size_bytes),0)::bigint total_bytes,
@@ -24,20 +69,22 @@ func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {
  (SELECT cloud_connected FROM cassetto_ops_config) cloud_connected,
  (SELECT sync_enabled FROM cassetto_ops_config) sync_enabled,
  (SELECT hot_cache_cap_bytes FROM cassetto_ops_config) hot_cache_cap_bytes,
- (SELECT coalesce(json_agg(t ORDER BY tag),'[]') FROM (
- SELECT tag,count(*) FROM cassetto_items,unnest(tags) tag WHERE workspace_id=$1 GROUP BY tag) t) tags
+ (`+libraryTags+`) tags
  FROM cassetto_items WHERE workspace_id=$1`, ws(r))
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
 	}
-	total, free, err := h.diskSpace()
+	h.disk.Lock()
+	_, free, _, err := h.spaceLocked()
+	used := h.staged
+	h.disk.Unlock()
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
 	}
-	data["server_disk_total_bytes"] = total
-	data["server_disk_free_bytes"] = free
+	data["staging_used_bytes"] = used
+	data["staging_available_bytes"] = stagingAvailable(data["hot_cache_cap_bytes"].(int64), used, free)
 	httpx.JSON(w, 200, data)
 }
 

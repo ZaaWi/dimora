@@ -215,3 +215,11 @@ func TestMetadataLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestStagingAvailable(t *testing.T) {
+	for _, tc := range []struct{ used, free, want int64 }{{30, 100, 70}, {30, 42, 42}, {100, 30, 0}, {110, 30, 0}, {20, -1, 0}} {
+		if got := stagingAvailable(100, tc.used, tc.free); got != tc.want {
+			t.Errorf("%+v: got %d", tc, got)
+		}
+	}
+}

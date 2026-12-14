@@ -25,7 +25,7 @@ import (
 
 const gib = 1 << 30
 
-var full = errors.New("storage high-water mark reached")
+var full = errors.New("Not enough space. Try a smaller upload after sync")
 
 func New(ctx context.Context, db *pgxpool.Pool, secret string) (*Handler, error) {
 	dir := os.Getenv("CASSETTO_DATA_DIR")
@@ -72,7 +72,7 @@ func New(ctx context.Context, db *pgxpool.Pool, secret string) (*Handler, error)
 		}
 		info, err := d.Info()
 		if err == nil {
-			h.used += info.Size()
+			h.account(path, info.Size())
 		}
 		return err
 	})
@@ -113,6 +113,20 @@ func (h *Handler) diskSpace() (total, free int64, err error) {
 	return int64(s.Blocks) * int64(s.Bsize), int64(s.Bavail) * int64(s.Bsize), nil
 }
 
+// Called at startup or under disk. An upload stays in the staging budget
+// when its temporary file is renamed into hot. Thumbnails only use volume space.
+func (h *Handler) account(path string, delta int64) {
+	h.used += delta
+	if strings.HasPrefix(path, filepath.Join(h.dir, "hot")+string(filepath.Separator)) ||
+		strings.HasPrefix(path, filepath.Join(h.dir, "tmp", "upload-")) {
+		h.staged += delta
+	}
+}
+
+func stagingAvailable(capacity, used, free int64) int64 {
+	return max(0, min(capacity-used, free))
+}
+
 type guarded struct {
 	h *Handler
 	f *os.File
@@ -126,7 +140,7 @@ func (g guarded) Write(b []byte) (int, error) {
 		return 0, full
 	}
 	n, err := g.f.Write(b)
-	g.h.used += int64(n)
+	g.h.account(g.f.Name(), int64(n))
 	if errors.Is(err, syscall.ENOSPC) {
 		err = full
 	}
@@ -144,7 +158,7 @@ func (h *Handler) unlink(path string) error {
 		return err
 	}
 	if err = os.Remove(path); err == nil {
-		h.used -= info.Size()
+		h.account(path, -info.Size())
 	}
 	return err
 }

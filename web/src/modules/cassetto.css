@@ -165,7 +165,8 @@
   border-radius: 12px;
 }
 .cas-strip strong, .cas-strip small { display: block; }
-.cas-strip .pill { margin-left: 6px; }
+.cas-strip small { margin-top: 5px; }
+.cas-strip strong { margin-bottom: 5px; }
 .cas-row .input {
   width: auto;
   -webkit-flex: 1 1 165px;
@@ -199,8 +200,10 @@
 .cas-file .pill { font-size: 12px; white-space: normal; }
 .cas-inspector img, .cas-inspector video {
   display: block;
-  width: 100%;
-  max-height: 40vh;
+  margin: 0 auto;
+  width: auto;
+  max-width: 100%;
+  max-height: 32vh;
   object-fit: contain;
 }
 .cas-inspector textarea { display: block; margin: 6px 0 12px; }
@@ -214,4 +217,55 @@
   overflow: auto;
   word-wrap: break-word;
 }
-.cas-inspector pre { white-space: pre-wrap; }
+.cas-inspector pre { white-space: pre-wrap; max-height: 32vh; }
+
+.modal.cas-dialog,
+.modal.wide.cas-dialog {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-flex-direction: column;
+  flex-direction: column;
+  max-height: 86vh;
+  overflow: hidden;
+  padding: 12px;
+}
+.cas-dialog > * {
+  -webkit-flex: none;
+  flex: none;
+}
+.cas-dialog .modal-head h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cas-dialog .cas-inspector {
+  -webkit-flex: 1 1 auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 4px;
+}
+.cas-dialog .modal-actions {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.cas-dialog .modal-actions .danger { margin-right: auto; }
+.cas-manage strong {
+  -webkit-flex: 1 1 110px;
+  flex: 1 1 110px;
+  min-width: 0;
+  word-break: break-all;
+}
+.cas-quick {
+  max-height: 100px;
+  overflow-y: auto;
+}
+.cas-filters .btn {
+  max-width: calc(100% - 8px);
+  white-space: normal;
+  word-break: break-word;
+}
+@media (max-width: 380px) {
+  .cas-dialog .modal-actions .btn { padding: 6px 8px; }
+}

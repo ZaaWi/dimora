@@ -110,7 +110,7 @@ export function View({ children }: { children: ReactNode }) {
   return <div className={'view' + (entered ? ' entered' : '')}>{children}</div>;
 }
 
-export function Modal(props: { open: boolean; onClose: () => void; title: string; wide?: boolean; children: ReactNode }) {
+export function Modal(props: { open: boolean; onClose: () => void; title: string; wide?: boolean; className?: string; children: ReactNode }) {
   const { mounted, visible } = useTransitionMount(props.open);
   useEffect(() => {
     if (!props.open) return;
@@ -128,7 +128,7 @@ export function Modal(props: { open: boolean; onClose: () => void; title: string
         if (e.target === e.currentTarget) props.onClose();
       }}
     >
-      <div className={'modal' + (props.wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={props.title}>
+      <div className={'modal' + (props.wide ? ' wide' : '') + (props.className ? ' ' + props.className : '')} role="dialog" aria-modal="true" aria-label={props.title}>
         <div className="modal-head">
           <h2>{props.title}</h2>
           <button className="btn ghost sm" type="button" onClick={props.onClose} aria-label="Close">

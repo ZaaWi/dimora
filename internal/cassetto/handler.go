@@ -15,17 +15,17 @@ import (
 const base = "/api/v1/cassetto/"
 
 type Handler struct {
-	db              *pgxpool.Pool
-	dir, token      string
-	secret          []byte
-	hosts           []string
-	files           sync.RWMutex
-	disk            sync.Mutex
-	used, capacity  int64
-	uploads, thumbs chan struct{}
-	jobs            chan string
-	policy          sync.Mutex
-	cancel          context.CancelFunc
+	db                     *pgxpool.Pool
+	dir, token             string
+	secret                 []byte
+	hosts                  []string
+	files                  sync.RWMutex
+	disk                   sync.Mutex
+	used, staged, capacity int64
+	uploads, thumbs        chan struct{}
+	jobs                   chan string
+	policy                 sync.Mutex
+	cancel                 context.CancelFunc
 }
 
 func personal(next http.Handler) http.Handler {
@@ -44,6 +44,9 @@ func ws(r *http.Request) string { return auth.FromContext(r.Context()).ID }
 func (h *Handler) Register(api *http.ServeMux, accounts *auth.Handler) {
 	m := http.NewServeMux()
 	m.HandleFunc("GET "+base+"summary", h.summary)
+	m.HandleFunc("GET "+base+"tags", h.tags)
+	m.HandleFunc("PATCH "+base+"tags/{tag}", h.changeTag)
+	m.HandleFunc("DELETE "+base+"tags/{tag}", h.changeTag)
 	m.HandleFunc("POST "+base+"items/upload", h.upload)
 	m.HandleFunc("POST "+base+"upload", h.upload)
 	m.HandleFunc("POST "+base+"items/batch-tags", h.batchTags)
