@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
+
 	"testing"
 	"time"
 )
@@ -97,16 +97,21 @@ func TestClimateHistoryContract(t *testing.T) {
 	for _, query := range []string{"?metric=sensor_temp_c&start=1795300000&end=1795400000", "?metric=sensor_temp_c&start=1795300000&end=1795400000&agg=avg"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/botany/climate/history"+query, nil))
-		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != body ||
-			rec.Header().Get("X-History-Source") != "15m" || rec.Header().Get("X-History-Complete") != "false" {
-			t.Fatalf("unexpected response %d %s %v", rec.Code, rec.Body.String(), rec.Header())
+		if rec.Code != 404 {
+			t.Fatal("legacy climate history must not proxy raw data")
+		}
+		q, ok := parseHistoryQuery(httptest.NewRequest("GET", "/"+query, nil).URL.Query())
+		if !ok {
+			t.Fatal("invalid test query")
+		}
+		history, err := client.History(t.Context(), q)
+		if err != nil || string(history.Data) != body || history.Source != "15m" || history.Complete != "false" {
+			t.Fatal("invalid upstream history", err)
 		}
 	}
 	for _, query := range []string{"metric=sensor_weight_kg&start=1&end=2", "metric=sensor_temp_c&start=1&end=9000000", "metric=sensor_temp_c&start=2&end=1", "metric=sensor_temp_c&start=1&end=2&agg=sum"} {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/botany/climate/history?"+query, nil))
-		if rec.Code != 400 {
-			t.Errorf("%q got %d, want 400", query, rec.Code)
+		if _, ok := parseHistoryQuery(httptest.NewRequest("GET", "/?"+query, nil).URL.Query()); ok {
+			t.Fatal("accepted invalid history query")
 		}
 	}
 	if calls != 1 {

@@ -198,8 +198,12 @@ textarea {
   font-weight: 600;
   cursor: pointer;
   text-decoration: none;
-  -webkit-transition: -webkit-transform var(--t), opacity var(--t);
-  transition: transform var(--t), opacity var(--t);
+  -webkit-transition:
+    -webkit-transform var(--t),
+    opacity var(--t);
+  transition:
+    transform var(--t),
+    opacity var(--t);
 }
 .nav-item .icon {
   margin-right: 8px;
@@ -262,8 +266,12 @@ textarea {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  -webkit-transition: -webkit-transform var(--t), opacity var(--t);
-  transition: transform var(--t), opacity var(--t);
+  -webkit-transition:
+    -webkit-transform var(--t),
+    opacity var(--t);
+  transition:
+    transform var(--t),
+    opacity var(--t);
 }
 .btn:active:not(:disabled) {
   -webkit-transform: scale(0.97);
@@ -323,9 +331,15 @@ textarea {
   appearance: none;
 }
 select.input {
-  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
-  background-size: 5px 5px, 5px 5px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) 50%,
+    calc(100% - 13px) 50%;
+  background-size:
+    5px 5px,
+    5px 5px;
   background-repeat: no-repeat;
   padding-right: 32px;
 }
@@ -635,8 +649,12 @@ textarea.input {
   justify-content: center;
   padding: 0;
   cursor: pointer;
-  -webkit-transition: -webkit-transform var(--t), opacity var(--t);
-  transition: transform var(--t), opacity var(--t);
+  -webkit-transition:
+    -webkit-transform var(--t),
+    opacity var(--t);
+  transition:
+    transform var(--t),
+    opacity var(--t);
 }
 .check:active {
   -webkit-transform: scale(0.9);
@@ -735,8 +753,12 @@ textarea.input {
   opacity: 0;
   -webkit-transform: translateY(12px) scale(0.98);
   transform: translateY(12px) scale(0.98);
-  -webkit-transition: -webkit-transform var(--t), opacity var(--t);
-  transition: transform var(--t), opacity var(--t);
+  -webkit-transition:
+    -webkit-transform var(--t),
+    opacity var(--t);
+  transition:
+    transform var(--t),
+    opacity var(--t);
   will-change: transform, opacity;
 }
 .visible > .modal {
@@ -836,8 +858,12 @@ textarea.input {
   opacity: 0;
   -webkit-transform: translateY(10px);
   transform: translateY(10px);
-  -webkit-transition: -webkit-transform var(--t), opacity var(--t);
-  transition: transform var(--t), opacity var(--t);
+  -webkit-transition:
+    -webkit-transform var(--t),
+    opacity var(--t);
+  transition:
+    transform var(--t),
+    opacity var(--t);
 }
 .toast.visible {
   opacity: 1;
@@ -854,8 +880,12 @@ textarea.input {
   opacity: 0;
   -webkit-transform: translateY(6px);
   transform: translateY(6px);
-  -webkit-transition: -webkit-transform var(--t), opacity var(--t);
-  transition: transform var(--t), opacity var(--t);
+  -webkit-transition:
+    -webkit-transform var(--t),
+    opacity var(--t);
+  transition:
+    transform var(--t),
+    opacity var(--t);
 }
 .view.entered {
   opacity: 1;
@@ -902,7 +932,8 @@ textarea.input {
   text-overflow: ellipsis;
   display: block;
 }
-.member, .member h2 {
+.member,
+.member h2 {
   word-wrap: break-word;
   min-width: 0;
 }
@@ -914,4 +945,199 @@ textarea.input {
   margin: 16px 0;
   padding: 12px;
   border-radius: 8px;
+}
+
+/* Keep controls legible on Safari 9, which predates custom properties. */
+@supports not (color: var(--text)) {
+  .topbar,
+  .card,
+  .btn,
+  .input,
+  .modal,
+  .seg .thumb {
+    background: #fff;
+    color: #14181d;
+    border: 1px solid #d7dce2;
+    border-radius: 12px;
+  }
+  .btn.primary,
+  .brand-mark {
+    background: #17694f;
+    color: #fff;
+  }
+  .muted {
+    color: #5a6572;
+  }
+  .error-box,
+  .btn.danger {
+    color: #a3261f;
+  }
+  .badge,
+  .pill {
+    background: #eef0f3;
+    color: #14181d;
+  }
+}
+.entry,
+.choices,
+.tile {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+}
+.entry {
+  min-height: 100vh;
+  padding: 20px;
+  -webkit-justify-content: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at top, rgba(68, 163, 130, 0.14), transparent 72%);
+}
+.entry .card {
+  width: 100%;
+  max-width: 390px;
+  padding: 32px;
+}
+.entry h1 {
+  margin: 26px 0 16px;
+}
+.entry .primary {
+  width: 100%;
+}
+.topbar .back {
+  margin-right: 12px;
+}
+.launcher {
+  max-width: 980px;
+  margin: 32px auto;
+}
+.launcher h1 {
+  font-size: 2.25rem;
+  letter-spacing: -0.04em;
+  margin-top: 6px;
+}
+.launcher section {
+  margin-top: 32px;
+}
+.launcher h2,
+.section > h2 {
+  margin-bottom: 14px;
+}
+.launcher .tile {
+  text-decoration: none;
+  color: inherit;
+  padding: 22px 18px;
+  min-height: 110px;
+  -webkit-transition: -webkit-transform 0.16s;
+  transition: transform 0.16s;
+}
+.tile:hover,
+.tile:focus {
+  border-color: #449d80;
+  -webkit-transform: translateY(-2px);
+  transform: translateY(-2px);
+}
+.tile .brand-mark {
+  font-size: 1.65rem;
+  width: 50px;
+  height: 50px;
+  border-radius: 15px;
+  margin-right: 16px;
+  background: #dff3ea;
+  color: #17694f;
+}
+.tile.inventory .brand-mark,
+.tile.cassetto .brand-mark {
+  background: #e0ebfc;
+  color: #295c99;
+}
+.tile.chores .brand-mark,
+.tile.admin .brand-mark {
+  background: #f9ecd0;
+  color: #875416;
+}
+.tile.vitals .brand-mark {
+  background: #fae5ea;
+  color: #9e2c50;
+}
+.tile.sensors .brand-mark {
+  background: #e7e3fa;
+  color: #5a4899;
+}
+.tile small {
+  display: block;
+  margin-top: 5px;
+}
+.choices {
+  -webkit-flex-wrap: wrap;
+  flex-wrap: wrap;
+}
+.choices > * {
+  margin: 4px 8px 4px 0;
+}
+.controls {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.controls .field {
+  display: block;
+  min-width: 0;
+}
+.controls .input {
+  display: block;
+  margin-top: 6px;
+}
+.controls form .cards {
+  margin-bottom: 16px;
+}
+.scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.controls table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.controls th,
+.controls td {
+  text-align: center;
+  padding: 12px 8px;
+  border-bottom: 1px solid #aab6bf;
+}
+.controls th:first-child {
+  text-align: left;
+  white-space: nowrap;
+}
+.controls input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+  accent-color: #17694f;
+}
+.reading {
+  display: block;
+  font-size: 1.8rem;
+  letter-spacing: -0.04em;
+}
+.spark {
+  color: #369774;
+  display: block;
+}
+@media (max-width: 540px) {
+  .launcher {
+    margin-top: 12px;
+  }
+  .launcher .tile {
+    min-height: 82px;
+    padding: 14px;
+  }
+  .topbar .actions > * {
+    margin: 4px 6px 4px 0;
+  }
+  .card {
+    overflow-wrap: break-word;
+  }
 }

@@ -60,8 +60,8 @@ export function request<T>(method: string, path: string, scope: Scope = 'home', 
     xhr.timeout = 15000;
     xhr.setRequestHeader('Accept', 'application/json');
     const expected = userID;
+    if (expected) xhr.setRequestHeader('X-User-ID', expected);
     if (scope === 'personal') {
-      if (expected) xhr.setRequestHeader('X-User-ID', expected);
       xhr.setRequestHeader('X-Workspace', 'personal');
     } else {
       xhr.setRequestHeader('X-Workspace', 'home');
@@ -82,7 +82,7 @@ export function request<T>(method: string, path: string, scope: Scope = 'home', 
       }
       const error = (data as { error?: unknown } | null | undefined)?.error;
       const message = typeof error === 'string' && error ? error : 'Request failed (' + xhr.status + ')';
-      if (xhr.status === 401 && scope === 'personal' && userID === expected)
+      if (xhr.status === 401 && expected && path !== '/api/v1/auth/me' && userID === expected)
         unauthorizedListeners.slice().forEach((fn) => fn());
       reject(new ApiError(xhr.status, message));
     };
@@ -95,6 +95,12 @@ export function request<T>(method: string, path: string, scope: Scope = 'home', 
 // ---- Domain types -----------------------------------------------------------------
 
 export interface Identity {
+  allowed_apps: string[];
+  client_ip: string;
+  network_label: string;
+  tier: 'unknown_guest' | 'family_lan' | 'authenticated_member';
+  ip_warning: boolean;
+  blocked: boolean;
   authenticated: boolean;
   mode: Scope;
   personal_enabled: boolean;
@@ -127,16 +133,6 @@ export interface Observation {
   kind: string;
   notes: string;
   observed_at: string;
-}
-
-export interface Environment {
-  dht11: { temp_c: number | null; humidity_pct: number | null; ts: number } | null;
-  ldr: { analog: number | null; ts: number } | null;
-  mqtt_connected: boolean | null;
-  fetched_at: string;
-  dht11_stale: boolean;
-  ldr_stale: boolean;
-  degraded: boolean;
 }
 
 export interface Location {

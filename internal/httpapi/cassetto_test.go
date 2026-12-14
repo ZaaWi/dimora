@@ -27,6 +27,7 @@ import (
 	"home-keep/internal/cassetto"
 	"home-keep/internal/chores"
 	"home-keep/internal/db"
+	"home-keep/internal/governance"
 	"home-keep/internal/inventory"
 	"home-keep/internal/vitals"
 )
@@ -55,7 +56,8 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := New(Options{Cassetto: h, PublicHost: "home-keep.pi"}, auth.NewHandler(store, true).PublicRegistration(true), botany.NewHandler(nil, nil), inventory.NewHandler(nil), chores.NewHandler(nil), vitals.NewHandler(nil))
+	policy := &governance.Cache{DB: pool}
+	router := New(Options{Policy: policy, Cassetto: h, PublicHost: "home-keep.pi"}, auth.NewHandler(store, true).PublicRegistration(true), botany.NewHandler(nil, nil), inventory.NewHandler(nil), chores.NewHandler(nil), vitals.NewHandler(nil))
 	const root = "/api/v1/cassetto/"
 	call := func(method, path, token, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -120,6 +122,21 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 	router.ServeHTTP(w, r)
 	if w.Code != 206 || w.Body.String() != "bc" {
 		t.Fatalf("range %d", w.Code)
+	}
+	for _, allowed := range []bool{false, true} {
+		if _, err := pool.Exec(ctx, "UPDATE user_app_permissions SET allowed=$1 WHERE app_key='cassetto' AND user_id=(SELECT id FROM users WHERE username='bob')", allowed); err != nil {
+			t.Fatal(err)
+		}
+		policy.Invalidate()
+		if !allowed {
+			req := httptest.NewRequest("GET", "http://home-keep.pi"+link.URL, nil)
+			req.AddCookie(ticket.Result().Cookies()[0])
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != 403 {
+				t.Fatal("revoked cookie ticket", rec.Code)
+			}
+		}
 	}
 	call("PATCH", root+"items/"+first, alice, `{"shared_with_home":false}`, 200)
 	call("GET", link.URL, bob, "", 404)

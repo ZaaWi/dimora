@@ -65,9 +65,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+observation, h.deleteObservation)
 
 	mux.HandleFunc("GET /api/v1/botany/schedules", h.allSchedules)
-	mux.HandleFunc("GET /api/v1/botany/environment", h.climateState)
-	mux.HandleFunc("GET /api/v1/botany/climate/state", h.climateState)
-	mux.HandleFunc("GET /api/v1/botany/climate/history", h.climateHistory)
 }
 
 func workspaceID(r *http.Request) string { return auth.FromContext(r.Context()).ID }
@@ -253,33 +250,4 @@ func (h *Handler) allSchedules(w http.ResponseWriter, r *http.Request) {
 	}
 	schedules, err := h.store.AllSchedules(r.Context(), workspaceID(r), dueBefore, page)
 	httpx.Result(w, r, http.StatusOK, schedules, err)
-}
-
-func (h *Handler) climateState(w http.ResponseWriter, r *http.Request) {
-	state, err := h.climate.State(r.Context())
-	if err != nil {
-		httpx.Error(w, http.StatusBadGateway, "room climate source unavailable")
-		return
-	}
-	httpx.JSON(w, http.StatusOK, state)
-}
-
-func (h *Handler) climateHistory(w http.ResponseWriter, r *http.Request) {
-	query, ok := parseHistoryQuery(r.URL.Query())
-	if !ok {
-		httpx.Error(w, http.StatusBadRequest, "expected a climate metric, Unix start/end up to 90 days apart, and avg, min, max or last")
-		return
-	}
-	history, err := h.climate.History(r.Context(), query)
-	if err != nil {
-		httpx.Error(w, http.StatusBadGateway, "room climate history unavailable")
-		return
-	}
-	if history.Source != "" {
-		w.Header().Set("X-History-Source", history.Source)
-	}
-	if history.Complete != "" {
-		w.Header().Set("X-History-Complete", history.Complete)
-	}
-	httpx.JSON(w, http.StatusOK, history.Data)
 }

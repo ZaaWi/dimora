@@ -59,3 +59,7 @@ func (r *Redis) Close() {
 		_ = r.client.Close()
 	}
 }
+
+func (r *Redis) Healthy(ctx context.Context) bool {
+	return r != nil && r.client.Ping(ctx).Err() == nil
+}

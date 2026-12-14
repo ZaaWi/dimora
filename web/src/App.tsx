@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError, onUnauthorized, request, scopesFor, identify } from './api';
 import type { Identity, Mode } from './api';
-import { AppContext, LockIcon, Modal, errorMessage } from './ui';
+import { AppContext, Modal, errorMessage } from './ui';
 import type { AppState } from './ui';
-import Overview from './modules/Overview';
+import Sensors from './modules/Sensors';
 import Botany from './modules/Botany';
 import Inventory from './modules/Inventory';
 import Chores from './modules/Chores';
@@ -15,7 +15,7 @@ import Vitals from './modules/Vitals';
 import QuickSearch from './QuickSearch';
 
 const ROUTES = [
-  { id: 'overview', label: 'Overview', icon: '◎' },
+  { id: 'sensors', label: 'Sensors', icon: '◉' },
   { id: 'botany', label: 'Botany', icon: '❀' },
   { id: 'inventory', label: 'Inventory', icon: '▦' },
   { id: 'chores', label: 'Chores', icon: '✓' },
@@ -32,7 +32,7 @@ const MODES: { id: Mode; label: string }[] = [
 
 function currentRoute(): string {
   const id = window.location.hash.replace(/^#\/?/, '').split('?')[0];
-  return id === 'account' || ROUTES.some((r) => r.id === id) ? id : 'overview';
+  return id === 'account' || ROUTES.some((r) => r.id === id) ? id : 'portal';
 }
 
 interface ToastItem {
@@ -44,7 +44,7 @@ interface ToastItem {
 
 export default function App() {
   const [identity, setIdentity] = useState<Identity | null>(null);
-  const [route, setRoute] = useState(currentRoute());
+  const [requested, setRoute] = useState(currentRoute());
   const [mode, setModeState] = useState<Mode>(() => {
     try {
       const saved = window.localStorage.getItem('home-keep.mode');
@@ -58,60 +58,81 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastId = useRef(0);
 
+  const [failed, setFailed] = useState(false);
+  const generation = useRef(0);
   const refreshIdentity = useCallback(() => {
-    request<Identity>('GET', '/api/v1/auth/me', 'personal').then(
+    const seq = ++generation.current;
+    setFailed(false);
+    request<Identity>('GET', '/api/v1/auth/me', 'home').then(
       (me) => {
+        if (seq !== generation.current) return;
         identify(me.user?.id || '');
         setIdentity(me);
       },
-      () => {
-        // No usable token: fall back to anonymous Home mode.
+      (err) => {
+        if (seq !== generation.current) return;
         identify('');
-        request<Identity>('GET', '/api/v1/auth/me', 'home').then(setIdentity, () =>
-          setIdentity({
-            authenticated: false,
-            mode: 'home',
-            personal_enabled: false,
-            workspace: { id: '', kind: 'home' },
-            user: null,
-          }),
-        );
+        setIdentity(null);
+        if (err instanceof ApiError && err.status === 401) {
+          request<Identity>('GET', '/api/v1/auth/me', 'home').then(
+            (me) => {
+              if (seq === generation.current) {
+                identify(me.user?.id || '');
+                setIdentity(me);
+              }
+            },
+            () => setFailed(true),
+          );
+        } else setFailed(true);
       },
     );
   }, []);
-
-  useEffect(refreshIdentity, [refreshIdentity]);
-
   useEffect(() => {
-    const onHash = () => setRoute(currentRoute());
+    refreshIdentity();
+    const onHash = () => {
+      setRoute(currentRoute());
+      setSearchOpen(false);
+      refreshIdentity();
+    };
     window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
-
+    window.addEventListener('focus', refreshIdentity);
+    const timer = window.setInterval(refreshIdentity, 60000);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('focus', refreshIdentity);
+      window.clearInterval(timer);
+    };
+  }, [refreshIdentity]);
   useEffect(
     () =>
       onUnauthorized(() => {
         identify('');
-        setIdentity((me) => (me ? { ...me, authenticated: false, mode: 'home', user: null } : me));
+        setIdentity(null);
+        refreshIdentity();
       }),
-    [],
+    [refreshIdentity],
   );
-
+  const allowed = identity?.allowed_apps || [];
+  const guest = !identity || identity.tier === 'unknown_guest';
+  const route =
+    allowed.includes(requested) || (requested === 'account' && identity?.authenticated)
+      ? requested
+      : 'portal';
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+      if (!guest && (e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         setSearchOpen((open) => !open);
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [guest]);
 
   const authenticated = !!identity && identity.authenticated;
-  const privateRoute = ['admin', 'account', 'vitals', 'cassetto'].indexOf(route) >= 0;
+  const hybrid = ['botany', 'inventory', 'chores'].includes(route);
   const user = identity?.user;
-  const effectiveMode: Mode = authenticated ? (privateRoute ? 'personal' : mode) : 'home';
+  const effectiveMode: Mode = authenticated ? (hybrid ? mode : 'personal') : 'home';
 
   const setMode = (next: Mode) => {
     setModeState(next);
@@ -159,14 +180,53 @@ export default function App() {
     try {
       await request('DELETE', '/api/v1/auth/session', 'personal');
       identify('');
-      setIdentity((me) => (me ? { ...me, authenticated: false, mode: 'home', user: null } : me));
-      go('overview');
+      setIdentity(null);
+      setSearchOpen(false);
+      refreshIdentity();
+      go('portal');
       toast('Signed out');
     } catch (e) {
       toast(errorMessage(e), 'error');
     }
   };
 
+  if (!identity)
+    return (
+      <main className="entry">
+        {failed ? (
+          <button className="btn" onClick={refreshIdentity}>
+            Connection failed · Retry
+          </button>
+        ) : (
+          <p>Opening Dimora…</p>
+        )}
+      </main>
+    );
+  if (guest)
+    return (
+      <main className="entry">
+        <section className="card">
+          <div className="brand">
+            <span className="brand-mark">⌂</span>Dimora
+          </div>
+          {identity.blocked || !identity.personal_enabled ? (
+            <p>Sign-in is unavailable on this network.</p>
+          ) : (
+            <SignIn
+              inline
+              open
+              onClose={() => {}}
+              onDone={() => {
+                setSearchOpen(false);
+                go('portal');
+                refreshIdentity();
+              }}
+            />
+          )}
+        </section>
+      </main>
+    );
+  const title = ROUTES.find((r) => r.id === route);
   let view;
   switch (route) {
     case 'admin':
@@ -182,6 +242,9 @@ export default function App() {
       ) : (
         <p>Administrator access required.</p>
       );
+      break;
+    case 'sensors':
+      view = <Sensors />;
       break;
     case 'botany':
       view = <Botany key="botany" />;
@@ -199,17 +262,20 @@ export default function App() {
       view = <Vitals key="vitals" />;
       break;
     default:
-      view = <Overview key="overview" />;
+      view = <Launcher identity={identity} />;
   }
 
   return (
     <AppContext.Provider value={app}>
       <header className="topbar">
+        {route !== 'portal' && (
+          <a href="#/portal" className="btn sm back">
+            ‹ Portal
+          </a>
+        )}
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            ⌂
-          </span>
-          Dimora
+          <span className="brand-mark">{title?.icon || (route === 'account' ? '●' : '⌂')}</span>
+          {title?.label || (route === 'account' ? 'Account' : 'Dimora')}
         </div>
         <button
           className="btn sm"
@@ -223,11 +289,7 @@ export default function App() {
         <div className="actions">
           {authenticated ? (
             <>
-              {privateRoute ? (
-                <span className="pill">{route === 'admin' ? 'Admin' : 'Personal Vault'}</span>
-              ) : (
-                <WorkspaceSwitcher mode={effectiveMode} onChange={setMode} />
-              )}
+              {hybrid && <WorkspaceSwitcher mode={effectiveMode} onChange={setMode} />}
               <a href="#/account" title="My account" className="pill account-link">
                 {user?.display_name || app.username}
               </a>
@@ -250,22 +312,9 @@ export default function App() {
       </header>
 
       <div className="shell">
-        <nav className="nav" aria-label="Sections">
-          {ROUTES.filter((r) => r.id !== 'admin' || user?.is_admin === true).map((r) => (
-            <a key={r.id} href={'#/' + r.id} className={'nav-item' + (route === r.id ? ' active' : '')}>
-              <span className="icon" aria-hidden="true">
-                {r.icon}
-              </span>
-              {r.label}
-              {(r.id === 'vitals' || r.id === 'cassetto') && !authenticated ? (
-                <span className="lock" title={'Sign in to use ' + r.label}>
-                  <LockIcon />
-                </span>
-              ) : null}
-            </a>
-          ))}
-        </nav>
-        <main className="main">{view}</main>
+        <main className="main" key={user?.id || 'family'}>
+          {view}
+        </main>
       </div>
 
       <SignIn
@@ -277,7 +326,12 @@ export default function App() {
           toast('Signed in');
         }}
       />
-      <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)} />
+      <QuickSearch
+        key={(user?.id || '') + allowed.join(',')}
+        allowed={allowed}
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+      />
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
           <div
@@ -317,7 +371,7 @@ function WorkspaceSwitcher({ mode, onChange }: { mode: Mode; onChange: (m: Mode)
   );
 }
 
-function SignIn(props: { open: boolean; onClose: () => void; onDone: () => void }) {
+function SignIn(props: { inline?: boolean; open: boolean; onClose: () => void; onDone: () => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
@@ -346,49 +400,133 @@ function SignIn(props: { open: boolean; onClose: () => void; onDone: () => void 
           err instanceof ApiError && err.status === 401
             ? 'Wrong username or password'
             : err instanceof ApiError && err.status === 403
-              ? 'Personal mode is not enabled on this server'
+              ? 'Sign-in is unavailable on this network'
               : errorMessage(err),
         );
       },
     );
   };
 
-  return (
-    <Modal open={props.open} onClose={props.onClose} title={'Sign in'}>
-      <form onSubmit={submit}>
-        <p className="muted small" style={{ marginBottom: 12 }}>
-          Signing in opens your Personal workspace (private chores, vitals and more). The shared Home
-          workspace needs no account.
-        </p>
-        {error ? <div className="error-box">{error}</div> : null}
-        <div className="field">
-          <label htmlFor="su">Username</label>
-          <input
-            id="su"
-            className="input"
-            autoFocus
-            autoCapitalize="none"
-            autoCorrect="off"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="sp">Password</label>
-          <input
-            id="sp"
-            className="input"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </div>
-        <div className="modal-actions">
-          <button className="btn primary" type="submit" disabled={busy || !username || !password}>
-            {busy ? 'Please wait…' : 'Sign in'}
-          </button>
-        </div>
-      </form>
+  const form = (
+    <form onSubmit={submit}>
+      {error ? <div className="error-box">{error}</div> : null}
+      <div className="field">
+        <label htmlFor="su">Username</label>
+        <input
+          id="su"
+          className="input"
+          autoFocus
+          autoCapitalize="none"
+          autoCorrect="off"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor="sp">Password</label>
+        <input
+          id="sp"
+          className="input"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </div>
+      <div className="modal-actions">
+        <button className="btn primary" type="submit" disabled={busy || !username || !password}>
+          {busy ? 'Please wait…' : 'Sign in'}
+        </button>
+      </div>
+    </form>
+  );
+  return props.inline ? (
+    <>
+      <h1>Sign in</h1>
+      {form}
+    </>
+  ) : (
+    <Modal open={props.open} onClose={props.onClose} title="Sign in">
+      {form}
     </Modal>
+  );
+}
+
+const groups = [
+  { name: 'Shared Household', keys: ['botany', 'inventory', 'chores'] },
+  { name: 'Personal & Private', keys: ['cassetto', 'vitals', 'sensors'] },
+  { name: 'Administration', keys: ['admin'] },
+];
+const summaries: Record<string, [string, string, string?]> = {
+  botany: ['botany/plants?limit=100', 'plants'],
+  inventory: ['inventory/items?limit=100', 'items'],
+  chores: ['chores/tasks?limit=100', 'tasks'],
+  cassetto: ['cassetto/summary', 'files', 'total_items'],
+  vitals: ['vitals/summary?days=7', 'check-ins this week', 'checkins_count'],
+  sensors: ['sensors/sources', 'sensors'],
+  admin: ['admin/users', 'accounts'],
+};
+function Launcher({ identity }: { identity: Identity }) {
+  return (
+    <div className="launcher">
+      <p className="muted">
+        {identity.authenticated
+          ? 'Signed in as ' + (identity.user?.display_name || identity.user?.username)
+          : identity.network_label}
+      </p>
+      <h1>My portal</h1>
+      {groups.map((g) => {
+        const keys = g.keys.filter((k) => identity.allowed_apps.includes(k));
+        return keys.length ? (
+          <section key={g.name}>
+            <h2>{g.name}</h2>
+            <div className="cards">
+              {keys.map((k) => (
+                <Tile key={k} appKey={k} />
+              ))}
+            </div>
+          </section>
+        ) : null;
+      })}
+      {!identity.allowed_apps.length && <p>No apps have been assigned yet.</p>}
+    </div>
+  );
+}
+function Tile({ appKey }: { appKey: string }) {
+  const route = ROUTES.find((r) => r.id === appKey)!;
+  const [badge, setBadge] = useState('…');
+  useEffect(() => {
+    let live = true;
+    const [path, label, key] = summaries[appKey];
+    const load = () =>
+      request<unknown[] | Record<string, number>>(
+        'GET',
+        '/api/v1/' + path,
+        ['admin', 'vitals', 'cassetto'].includes(appKey) ? 'personal' : 'home',
+      ).then(
+        (data) => {
+          if (!live) return;
+          const count = Array.isArray(data) ? data.length : data[key!];
+          setBadge(count + (!key && count === 100 ? '+' : '') + ' ' + label);
+        },
+        () => {
+          if (live) setBadge('Unavailable');
+        },
+      );
+    load();
+    const t = window.setInterval(load, 45000);
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, [appKey]);
+  return (
+    <a className={'card tile ' + appKey} href={'#/' + appKey}>
+      <span className="brand-mark">{route.icon}</span>
+      <span className="grow">
+        <strong>{route.label}</strong>
+        <small className="muted">{badge}</small>
+      </span>
+      ›
+    </a>
   );
 }

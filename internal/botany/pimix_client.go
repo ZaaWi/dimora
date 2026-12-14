@@ -322,3 +322,11 @@ func (c *ClimateClient) get(ctx context.Context, path string, params url.Values,
 	}
 	return resp.Header, nil
 }
+
+func (c *ClimateClient) Healthy(ctx context.Context) bool {
+	var status struct {
+		Connected *bool `json:"mqtt_connected"`
+	}
+	_, err := c.get(ctx, "/api/status", nil, &status)
+	return err == nil
+}

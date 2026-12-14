@@ -47,17 +47,19 @@ func (h *Handler) Workspace(next http.Handler) http.Handler {
 		}
 
 		ws := Workspace{ID: homeID, Kind: Home}
-		if len(r.Header.Values("Authorization")) != 0 || mode == Personal {
+		_, cookieErr := r.Cookie("dimora")
+		if len(r.Header.Values("Authorization")) != 0 || cookieErr == nil || (mode == Personal && r.URL.Path != "/api/v1/auth/me") {
 			var ok bool
 			ws, _, ok = h.authenticate(w, r)
 			if !ok {
 				return
 			}
-			if mode == Home {
-				ws = Workspace{ID: homeID, Kind: Home}
-			}
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), workspaceKey{}, ws)))
+		ctx := context.WithValue(r.Context(), callerKey{}, caller(r.Context(), ws))
+		if mode == Home {
+			ws = Workspace{ID: homeID, Kind: Home}
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, workspaceKey{}, ws)))
 	})
 }
 
@@ -67,7 +69,7 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (Workspac
 		httpx.Error(w, http.StatusForbidden, "Personal mode is disabled")
 		return Workspace{}, hash, false
 	}
-	if len(r.Header.Values("Authorization")) == 0 && r.Header.Get("X-Workspace") == Personal {
+	if len(r.Header.Values("Authorization")) == 0 {
 		if c, err := r.Cookie("dimora"); err == nil {
 			r.Header.Set("Authorization", "Bearer "+c.Value)
 		}
@@ -85,6 +87,7 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (Workspac
 	hash = sha256.Sum256(token)
 	ws, err := h.store.Resolve(r.Context(), hash)
 	if errors.Is(err, errCredentials) {
+		setCookie(w, r, Session{})
 		unauthorized(w)
 		return Workspace{}, hash, false
 	}

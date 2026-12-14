@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"home-keep/internal/governance"
 	"home-keep/internal/httpx"
 )
 
@@ -47,7 +48,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/workspace", h.Workspace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, FromContext(r.Context()))
 	})))
-	mux.HandleFunc("GET /api/v1/auth/me", h.me)
+	mux.Handle("GET /api/v1/auth/me", h.Workspace(http.HandlerFunc(h.me)))
 }
 
 type identity struct {
@@ -56,6 +57,7 @@ type identity struct {
 	PersonalEnabled bool       `json:"personal_enabled"`
 	Workspace       Workspace  `json:"workspace"`
 	User            *Principal `json:"user"`
+	governance.Decision
 }
 
 type Principal struct {
@@ -65,28 +67,20 @@ type Principal struct {
 	Username    string `json:"username"`
 }
 
-// me tells the SPA which mode it is in. Anonymous callers are in Home mode with
-// no login wall; a bad or expired token is a 401 so clients can drop it.
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	out := identity{Mode: Home, PersonalEnabled: h.enabled, Workspace: Workspace{ID: homeID, Kind: Home}}
-	_, cookieErr := r.Cookie("dimora")
-	if len(r.Header.Values("Authorization")) != 0 || (cookieErr == nil && r.Header.Get("X-Workspace") == Personal) {
-		ws, _, ok := h.authenticate(w, r)
-		if !ok {
-			return
-		}
-		out.Authenticated, out.User = true, &Principal{ID: ws.UserID, Username: ws.Username, DisplayName: ws.DisplayName, IsAdmin: ws.IsAdmin}
-		if r.Header.Get("X-Workspace") != Home {
-			out.Mode, out.Workspace = Personal, ws
-		}
-	}
-	httpx.JSON(w, http.StatusOK, out)
+	c := Current(r.Context())
+	ws := FromContext(r.Context())
+	httpx.JSON(w, 200, identity{c.Authenticated, ws.Kind, h.enabled, ws, c.User, c.Decision})
 }
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
 
 func (h *Handler) credentials(action func(context.Context, string, string) (Session, error), status int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if caller(r.Context(), Workspace{}).Blocked {
+			httpx.Error(w, 403, "network access denied")
+			return
+		}
 		if !h.enabled {
 			httpx.Error(w, http.StatusForbidden, "Personal mode is disabled")
 			return

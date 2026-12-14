@@ -17,6 +17,7 @@ import (
 	"home-keep/internal/botany"
 	"home-keep/internal/chores"
 	"home-keep/internal/db"
+	"home-keep/internal/governance"
 	"home-keep/internal/inventory"
 	"home-keep/internal/vitals"
 )
@@ -44,7 +45,10 @@ func TestPostgreSQLAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := New(Options{PublicHost: "home-keep.pi", PublicOrigin: "http://home-keep.pi", CheckReady: pool.Ping},
+	if _, err := pool.Exec(ctx, "INSERT INTO network_rules(label,kind,cidr) VALUES ('test','cidr','192.0.2.0/24')"); err != nil {
+		t.Fatal(err)
+	}
+	router := New(Options{Policy: &governance.Cache{DB: pool}, PublicHost: "home-keep.pi", PublicOrigin: "http://home-keep.pi", CheckReady: pool.Ping},
 		auth.NewHandler(accounts, true).PublicRegistration(true), botany.NewHandler(botany.NewStore(pool), nil),
 		inventory.NewHandler(inventory.NewStore(pool)), chores.NewHandler(chores.NewStore(pool)),
 		vitals.NewHandler(vitals.NewStore(pool)))

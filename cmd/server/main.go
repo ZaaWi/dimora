@@ -18,8 +18,10 @@ import (
 	"home-keep/internal/chores"
 	"home-keep/internal/config"
 	"home-keep/internal/db"
+	"home-keep/internal/governance"
 	"home-keep/internal/httpapi"
 	"home-keep/internal/inventory"
+	"home-keep/internal/sensors"
 	"home-keep/internal/vitals"
 	"home-keep/web"
 )
@@ -66,7 +68,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	handler := httpapi.New(httpapi.Options{Cassetto: vault, Admin: admin.New(pool, vault.RemoveWorkspace),
+	hub := &sensors.Hub{DB: pool, Climate: climate}
+	control := admin.New(pool, vault.RemoveWorkspace)
+	control.Hub, control.Redis, control.Disk, control.Build = hub, redis, vault.Disk, build
+	handler := httpapi.New(httpapi.Options{Cassetto: vault, Admin: control, Policy: &governance.Cache{DB: pool}, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, Sensors: hub,
 		Build: build, PublicOrigin: cfg.PublicOrigin, PublicHost: cfg.PublicHost, CheckReady: pool.Ping,
 		Static: web.Dist(), AlertHosts: cfg.AlertHosts, PublicOriginAliases: cfg.PublicOriginAliases,
 	}, auth.NewHandler(accounts, cfg.PersonalEnabled).PublicRegistration(cfg.PublicRegistrationEnabled), botany.NewHandler(botany.NewStore(pool), climate),

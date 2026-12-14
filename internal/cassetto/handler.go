@@ -56,7 +56,7 @@ func (h *Handler) Register(api *http.ServeMux, accounts *auth.Handler) {
 	m.HandleFunc("POST "+base+"zip", h.ticket)
 	m.HandleFunc("GET "+base+"media/{ticket}", h.download)
 	m.HandleFunc("GET "+base+"zip/{ticket}", h.download)
-	protected := accounts.Workspace(personal(m))
+	protected := accounts.Workspace(auth.RequireApp("cassetto", personal(m)))
 	api.HandleFunc(base, func(w http.ResponseWriter, r *http.Request) {
 		if !accounts.PersonalEnabled() || r.Header.Get("X-Workspace") == auth.Home {
 			w.Header().Set("WWW-Authenticate", "Bearer")

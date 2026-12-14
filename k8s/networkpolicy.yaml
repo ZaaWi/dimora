@@ -39,6 +39,14 @@ spec:
         - protocol: TCP
           port: 8080
   egress:
+    # Configurable household HTTP(S) sensors on the local LAN.
+    - to:
+        - ipBlock:
+            cidr: 192.168.10.0/24
+      ports:
+        - { protocol: TCP, port: 80 }
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 8080 }
     - to:
         - namespaceSelector:
             matchLabels:

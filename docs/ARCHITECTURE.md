@@ -1,17 +1,21 @@
 # Dimora architecture
 
-Dimora is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores, Vitals and Cassetto through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
+Dimora is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores, Vitals, Sensors, Admin and Cassetto through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
 
 ## Workspaces and authentication
 
 | Request | Workspace |
 | --- | --- |
-| No `Authorization` and no `X-Workspace` | Shared Home workspace |
+| No credentials and no `X-Workspace` | Shared Home workspace |
 | `X-Workspace: home` | Shared Home workspace. Any supplied token must still be valid. |
-| Valid `Authorization: Bearer <token>` | The session owner's Personal workspace |
+| Valid session cookie or bearer token | The session owner's Personal workspace |
 | `X-Workspace: personal` | The session owner's Personal workspace. A valid token is required. |
 
-Home mode grants read and write access to clients on the trusted LAN, including permitted in-cluster callers. Keep the Traefik route on the LAN perimeter. Dimora validates the API host and browser origin against `PUBLIC_ORIGIN`. Anonymous clients can call the API directly from that trusted network.
+The launcher at `#/portal` uses `GET /api/v1/auth/me` for identity and allowed apps. Selecting Home preserves the caller's identity. A member's individual grants apply in both workspaces. Administrators have all apps. Vitals and Cassetto always require personal sessions, including native media downloads. New accounts receive a snapshot of the new member preset.
+
+Anonymous access starts at `login_only` with no trusted networks. Sign in with a provisioned administrator before adding IPv4 rules at `#/admin`. Lower priorities match first and deny wins ties. Deny and unmatched `deny_all` block new sign-ins, so verify a matching Family LAN rule before enabling `deny_all`. Authenticated sessions keep their member permissions. Network and permission changes invalidate the process cache. The single-replica deployment also refreshes it every 30 seconds.
+
+Set `TRUSTED_PROXY_CIDRS` to comma-separated ingress proxy prefixes. Local development trusts none. The cluster deployment trusts the pod prefix and relies on the ingress NetworkPolicy to limit peers. Invalid forwarding chains and addresses in 10.42.0.0/16 cannot grant LAN access. Check the current connection under System & Health. Keep the Traefik route on the LAN perimeter. Dimora validates the API host and browser origin against `PUBLIC_ORIGIN`.
 
 Administrators provision accounts at `#/admin`. Public registration is off by default. Login and registration set a host-only HttpOnly, SameSite=Strict cookie scoped to `/api/v1/`, with Secure on HTTPS. Cookie clients send `X-Workspace: personal` on authenticated requests. Existing bearer sessions remain valid until expiry. Browsers upgrading from local storage must sign in again. Registration transactionally creates a user, their Personal workspace and their first session. PostgreSQL stores bcrypt password hashes and digests of random 256-bit session tokens. `SESSION_SECRET` keys the digests with HMAC-SHA-256 when configured. Sessions expire after seven days and logout revokes the supplied token. The auth handler bounds the number of concurrent password operations. Personal mode supports HTTP on loopback for local development. The LAN deployment explicitly sets `PERSONAL_ALLOW_INSECURE_HTTP=true` for its trusted LAN, where passwords and bearer tokens travel unencrypted. HTTPS deployments use an HTTPS public origin and Traefik's trusted forwarded scheme.
 
@@ -21,7 +25,7 @@ Every domain query scopes resources to the workspace resolved by middleware. Cli
 | --- | --- |
 | `POST /api/v1/auth/register` | Pass `username` and `password`. Username is normalized to lowercase and accepts 3–32 ASCII letters, digits or underscores. Passwords are 12–72 bytes. Returns 403 unless explicitly enabled, then 201 with `expires_at` and `workspace`. |
 | `POST /api/v1/auth/login` | Same credentials and response shape. Returns 200. |
-| `GET /api/v1/auth/me` | Return authentication status, mode, workspace and user. Anonymous requests report Home mode. |
+| `GET /api/v1/auth/me` | Return tier, client IP, network label, allowed apps, authentication status, mode, workspace and user. |
 | `PATCH /api/v1/auth/profile` | Set `display_name` (up to 80 characters). |
 | `POST /api/v1/auth/password` | Verify `current_password`, set `new_password` and revoke other sessions. |
 | `GET /api/v1/admin/users` | Administrators can list profiles, roles, access state, active session counts and Cassetto usage. |
@@ -47,12 +51,19 @@ Redis is opt-in through `REDIS_ADDR`. The `home-keep` ACL uses `~home-keep:*` an
 | `/plants/{plant}/schedules`, `/plants/{plant}/schedules/{schedule}` | Recurring care with `action`, `interval_days` (1–3650) and RFC 3339 `next_due_at`. |
 | `POST /plants/{plant}/schedules/{schedule}/complete` | Records an observation for the schedule action and advances the due time by the schedule interval from completion, in 24-hour days. Both changes commit atomically. |
 | `/plants/{plant}/observations`, `/plants/{plant}/observations/{observation}` | Keep care and condition logs with `kind`, optional `notes` and RFC 3339 `observed_at`. Creation defaults the timestamp to now. Updates preserve the timestamp when omitted. |
-| `GET /environment`, `GET /climate/state` | Room temperature, humidity and light. Nullable `dht11`, `ldr` and `mqtt_connected` fields account for cold starts and partial upstream availability. Sensor flags indicate readings older than 30 seconds or missing readings. |
-| `GET /climate/history` | Requires `metric` (`sensor_temp_c`, `sensor_humidity_pct` or `sensor_analog`) and Unix-second `start` and `end` up to 90 days apart. `agg` is `avg` by default and also accepts `min`, `max` and `last`. Returns the pi-mix matrix and preserves the source and completion headers when available. |
+| `GET /environment`, `GET /climate/state` | Garden readings from enabled, visible sources linked to Botany. |
+
 
 Resource collections support GET and POST. Individual resources support GET, PUT and DELETE. Creation returns 201, PUT returns 200, and deletion returns 204. POSTing to `/complete` records one completion per successful call.
 
-The climate client reads `/api/state`, `/api/status` and `/api/history` at `http://api-server.pi-mix.svc.cluster.local:8080`. State and status refresh on demand. The client waits 20 seconds between refreshes and backs off for 20 seconds after an upstream failure. Concurrent identical requests share a fetch. During an upstream outage the last state can be served for up to five minutes with `degraded: true`. If no snapshot is usable, the climate route returns 502. History uses a 60-second in-memory cache with up to 32 entries. Upstream pi-mix supplies raw samples for ranges up to six hours, 15-minute rollups up to 30 days and hourly rollups for longer ranges. This is one shared room sensor feed. Plant `room` labels are descriptive. Climate fetches produce no PostgreSQL writes or upstream streams.
+## Sensor hub
+
+`GET /api/v1/sensors/sources` requires Sensors access. Each source also has a visibility rule. Family sources allow members and Family LAN callers. Specific sources allow listed members. Administrators see every enabled source. Linking a source to Botany shares its reading under the same visibility rule with Botany users. The seeded bedroom sources are private and unlinked.
+
+`GET /api/v1/sensors/sources/{id}/history?range=24h` also supports `7d` and `30d`. Points have numeric `ts` (Unix seconds) and `value`. The pi-mix adapters use the typed state fields and sensor metrics offered by the editor. State snapshots are cached for 20 seconds and history for 60 seconds.
+
+For an HTTP JSON source, set `url`, a dotted numeric `field` such as `soil.moisture`, and optionally `timestamp_field` in Unix seconds. Without a timestamp the reading uses retrieval time. An optional `history_url` receives `start` and `end` Unix seconds and should return an array of points. Without that URL the source is live-only. HTTP requests reject redirects and pin a validated DNS address. Cluster egress permits LAN sensors on 192.168.10.0/24 at ports 80, 443 and 8080. Avoid putting secrets in URLs. The configuration is visible to administrators.
+
 
 ## Inventory
 

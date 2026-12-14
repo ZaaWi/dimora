@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 var adminUserPattern = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
 
 type Config struct {
+	TrustedProxyCIDRs         []netip.Prefix
 	ListenAddr                string
 	DatabaseURL               string
 	RedisAddr                 string
@@ -100,7 +102,16 @@ func Load() (Config, error) {
 		}
 	}
 
+	var proxies []netip.Prefix
+	for _, raw := range splitList(os.Getenv("TRUSTED_PROXY_CIDRS")) {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return Config{}, errors.New("invalid TRUSTED_PROXY_CIDRS")
+		}
+		proxies = append(proxies, p)
+	}
 	return Config{
+		TrustedProxyCIDRs:         proxies,
 		ListenAddr:                net.JoinHostPort(bindHost, port),
 		DatabaseURL:               dsn,
 		RedisAddr:                 os.Getenv("REDIS_ADDR"),

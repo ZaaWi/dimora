@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"home-keep/internal/governance"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -19,6 +21,9 @@ import (
 )
 
 type Options struct {
+	Policy              governance.Provider
+	TrustedProxyCIDRs   []netip.Prefix
+	Sensors             interface{ Register(*http.ServeMux) }
 	Admin               *admin.Handler
 	Cassetto            *cassetto.Handler
 	Build               string
@@ -64,11 +69,12 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 		options.Cassetto.Register(api, accounts)
 		tasks.ExtraAlerts = options.Cassetto.Alerts
 	}
-	workspaces := accounts.Workspace(domains)
-	api.Handle("/api/v1/botany/", workspaces)
-	api.Handle("/api/v1/inventory/", workspaces)
-	api.Handle("/api/v1/chores/", workspaces)
-	api.Handle("/api/v1/vitals/", workspaces)
+	if options.Sensors != nil {
+		options.Sensors.Register(domains)
+	}
+	for _, key := range []string{"botany", "inventory", "chores", "vitals", "sensors"} {
+		api.Handle("/api/v1/"+key+"/", accounts.Workspace(auth.RequireApp(key, domains)))
+	}
 	api.HandleFunc("GET /api/alerts", tasks.Alerts)
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		allowedOrigin := options.PublicOrigin
@@ -96,6 +102,23 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 			(len(r.Header.Values("X-Forwarded-Proto")) != 1 || r.Header.Get("X-Forwarded-Proto") != "https") {
 			httpx.Error(w, http.StatusForbidden, "HTTPS required")
 			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			var policy governance.Policy
+			if cache, ok := options.Policy.(*governance.Cache); ok && r.Method != "GET" && (strings.HasPrefix(r.URL.Path, "/api/v1/admin/") || r.URL.Path == "/api/v1/auth/register") {
+				defer cache.Invalidate()
+			}
+			if options.Policy != nil {
+				ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+				var err error
+				policy, err = options.Policy.Load(ctx)
+				cancel()
+				if err != nil {
+					httpx.StoreError(w, r, err)
+					return
+				}
+			}
+			r = auth.WithNetwork(r, clientIP(r, options.TrustedProxyCIDRs), policy)
 		}
 		if options.Cassetto != nil && cassetto.Streaming(r) {
 			controller := http.NewResponseController(w)
@@ -137,4 +160,61 @@ func alertHost(r *http.Request, hosts []string) bool {
 		}
 	}
 	return false
+}
+
+// Only the immediate socket peer establishes trust. Never follow an
+// untrusted hop further left, even if the prefix looks like a family IP.
+func clientIP(r *http.Request, proxies []netip.Prefix) netip.Addr {
+	var invalid netip.Addr
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return invalid
+	}
+	trusted := func(a netip.Addr) bool {
+		for _, p := range proxies {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	ip := peer.Addr().Unmap()
+	if !trusted(ip) {
+		return ip
+	}
+	parse := func(s string) netip.Addr {
+		a, err := netip.ParseAddr(strings.TrimSpace(s))
+		if err != nil || a.Zone() != "" {
+			return invalid
+		}
+		return a.Unmap()
+	}
+	real := r.Header.Values("X-Real-IP")
+	if len(real) > 1 {
+		return invalid
+	}
+	chain := r.Header.Values("X-Forwarded-For")
+	if len(chain) == 0 {
+		if len(real) == 1 {
+			return parse(real[0])
+		}
+		return ip
+	}
+	hops := strings.Split(strings.Join(chain, ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip = parse(hops[i])
+		if !ip.IsValid() {
+			return invalid
+		}
+		if !trusted(ip) {
+			break
+		}
+	}
+	if len(real) == 1 && parse(real[0]) != ip {
+		return invalid
+	}
+	if trusted(ip) && !netip.MustParsePrefix("10.42.0.0/16").Contains(ip) {
+		return invalid
+	}
+	return ip
 }

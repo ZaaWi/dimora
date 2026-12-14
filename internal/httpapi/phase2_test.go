@@ -245,7 +245,7 @@ func newPhase2(t *testing.T) *phase2 {
 	}
 	p.alice, p.bob = issue(testAliceID), issue(testBobID)
 	clock := func() time.Time { return p.now }
-	p.router = New(Options{PublicOrigin: "http://home-keep.pi", PublicHost: "home-keep.pi",
+	p.router = New(Options{Policy: familyFixture{}, PublicOrigin: "http://home-keep.pi", PublicHost: "home-keep.pi",
 		AlertHosts: []string{"home-keep.home-keep.svc.cluster.local:8080"}},
 		auth.NewHandler(sessions, true), botany.NewHandler(nil, nil), inventory.NewHandler(nil),
 		chores.NewHandler(p.chores).WithClock(clock), vitals.NewHandler(p.vitals).WithClock(clock))

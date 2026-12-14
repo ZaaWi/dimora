@@ -28,7 +28,7 @@ func (h *Handler) RequireAdmin(next http.Handler) http.Handler {
 			httpx.Error(w, 403, "administrator access required")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), workspaceKey{}, ws)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(context.WithValue(r.Context(), callerKey{}, caller(r.Context(), ws)), workspaceKey{}, ws)))
 	})
 }
 

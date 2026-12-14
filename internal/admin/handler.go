@@ -9,15 +9,23 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"home-keep/internal/auth"
+	"home-keep/internal/cache"
 	"home-keep/internal/httpx"
+	"home-keep/internal/sensors"
 )
 
 type Handler struct {
+	Hub     *sensors.Hub
+	Redis   *cache.Redis
+	Disk    func() (int64, int64, error)
+	Build   string
 	db      *pgxpool.Pool
 	cleanup func(string) error
 }
 
-func New(db *pgxpool.Pool, cleanup func(string) error) *Handler { return &Handler{db, cleanup} }
+func New(db *pgxpool.Pool, cleanup func(string) error) *Handler {
+	return &Handler{db: db, cleanup: cleanup}
+}
 
 func (h *Handler) Routes() http.Handler {
 	m := http.NewServeMux()
@@ -26,11 +34,13 @@ func (h *Handler) Routes() http.Handler {
 	m.HandleFunc("POST "+users, h.create)
 	m.HandleFunc("PATCH "+users+"/{id}", h.change)
 	m.HandleFunc("DELETE "+users+"/{id}", h.change)
+	h.controls(m)
 	return m
 }
 
 type user struct {
 	auth.Principal
+	Apps     []string   `json:"allowed_apps"`
 	Disabled bool       `json:"disabled"`
 	Created  time.Time  `json:"created_at"`
 	Login    *time.Time `json:"last_login_at"`
@@ -41,7 +51,7 @@ type user struct {
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(r.Context(), `SELECT u.id,u.username,u.display_name,u.is_admin,u.disabled,u.created_at,u.last_login_at,
+	rows, err := h.db.Query(r.Context(), `SELECT ARRAY(SELECT app_key FROM user_app_permissions WHERE user_id=u.id AND allowed),u.id,u.username,u.display_name,u.is_admin,u.disabled,u.created_at,u.last_login_at,
  (SELECT count(*) FROM sessions WHERE user_id=u.id AND expires_at>now()),
  count(i.id),coalesce(sum(i.size_bytes),0)::bigint,
  coalesce(sum(i.size_bytes) FILTER (WHERE i.local_rel_path<>''),0)::bigint
@@ -55,7 +65,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	out := []user{}
 	for rows.Next() {
 		var u user
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Disabled, &u.Created, &u.Login, &u.Sessions, &u.Count, &u.Total, &u.Local); err != nil {
+		if err := rows.Scan(&u.Apps, &u.ID, &u.Username, &u.DisplayName, &u.IsAdmin, &u.Disabled, &u.Created, &u.Login, &u.Sessions, &u.Count, &u.Total, &u.Local); err != nil {
 			httpx.StoreError(w, r, err)
 			return
 		}
@@ -89,7 +99,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var id string
-	err = pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+	err = h.mutate(r, "user.create", &id, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO users (username,display_name,password_hash,is_admin)
  SELECT $1,$2,$3,$4 FROM users WHERE id=$5 AND is_admin AND NOT disabled FOR SHARE RETURNING id`, in.Username, in.DisplayName, hash, in.Admin, auth.FromContext(ctx).UserID).Scan(&id); err != nil {
 			return err
@@ -152,7 +162,13 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var workspace string
-	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+	action := "user.update"
+	if deleting {
+		action = "user.delete"
+	} else if hash != nil {
+		action = "user.reset_password"
+	}
+	err := h.mutate(r, action, &id, func(tx pgx.Tx) error {
 		// Lock administrators in a consistent order and recheck the actor after waiting.
 		rows, err := tx.Query(ctx, "SELECT id::text FROM users WHERE is_admin AND NOT disabled ORDER BY id FOR UPDATE")
 		if err != nil {

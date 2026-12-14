@@ -375,3 +375,8 @@ func (h *Handler) RemoveWorkspace(id string) error {
 	}
 	return result
 }
+
+func (h *Handler) Disk() (int64, int64, error) {
+	total, free, _, err := h.space()
+	return total, free, err
+}

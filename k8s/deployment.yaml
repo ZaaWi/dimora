@@ -43,6 +43,8 @@ spec:
             - secretRef:
                 name: home-keep-secrets
           env:
+            - name: TRUSTED_PROXY_CIDRS
+              value: "10.42.0.0/16"
             - name: BIND_HOST
               value: "0.0.0.0"
             - name: PORT

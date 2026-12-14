@@ -1,86 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useState, useEffect } from 'react';
 import type { FormEvent } from 'react';
 import { dueLabel, request } from '../api';
-import type { Environment, Plant, PlantSchedule, S, Scope } from '../api';
-import { CheckIcon, ErrorBox, Loading, Modal, ScopeBadge, ScopePicker, View, errorMessage, useApp, useScopedList } from '../ui';
+import type { Plant, PlantSchedule, S, Scope } from '../api';
+import {
+  CheckIcon,
+  ErrorBox,
+  Loading,
+  Modal,
+  ScopeBadge,
+  ScopePicker,
+  View,
+  errorMessage,
+  useApp,
+  useScopedList,
+} from '../ui';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function ldrLabel(analog: number): string {
-  // The LDR reports a raw 10-bit reading; show it with a relative bar rather than guessing lux.
-  return analog + ' / 1023';
-}
-
-export function ClimateCard() {
-  const [env, setEnv] = useState<Environment | null>(null);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      request<Environment>('GET', '/api/v1/botany/environment', 'home').then(
-        (e) => {
-          if (alive) {
-            setEnv(e);
-            setError('');
-          }
-        },
-        (e: Error) => {
-          if (alive) setError(e.message);
-        },
-      );
-    load();
-    const timer = window.setInterval(load, 30000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  const temp = env && env.dht11 ? env.dht11.temp_c : null;
-  const humidity = env && env.dht11 ? env.dht11.humidity_pct : null;
-  const light = env && env.ldr ? env.ldr.analog : null;
-
-  return (
-    <section className="card" aria-label="Room climate">
-      <div className="row" style={{ marginBottom: 10 }}>
-        <h2 className="grow">Room climate</h2>
-        {env && env.degraded ? <span className="badge warn">Last known</span> : null}
-        {env && !env.degraded && (env.dht11_stale || env.ldr_stale) ? <span className="badge warn">Sensor stale</span> : null}
-      </div>
-      {error && !env ? <p className="muted">Room sensors are unavailable right now.</p> : null}
-      {!env && !error ? <Loading what="sensors" /> : null}
-      {env ? (
-        <div className="stat-row">
-          <div className="stat">
-            <div className="value">
-              {temp !== null ? temp.toFixed(1) : '–'}
-              <span className="unit">°C</span>
-            </div>
-            <div className="name">Temperature</div>
-          </div>
-          <div className="stat">
-            <div className="value">
-              {humidity !== null ? Math.round(humidity) : '–'}
-              <span className="unit">%</span>
-            </div>
-            <div className="name">Humidity</div>
-          </div>
-          <div className="stat">
-            <div className="value">{light !== null ? light : '–'}</div>
-            <div className="name">Light (LDR){light !== null ? ' · ' + ldrLabel(light) : ''}</div>
-            {light !== null ? (
-              <div className="meter">
-                <span style={{ transform: 'scaleX(' + Math.min(1, light / 1023) + ')', WebkitTransform: 'scaleX(' + Math.min(1, light / 1023) + ')' }} />
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
+import { ClimateCard } from './Sensors';
 export default function Botany() {
   const app = useApp();
   const plants = useScopedList<Plant>('/api/v1/botany/plants?limit=100', app.scopes);
@@ -96,11 +33,19 @@ export default function Botany() {
     const next = new Date(now.getTime() + s.interval_days * DAY).toISOString();
     const previous = s;
     schedules.setRows((rows) =>
-      rows.map((r) => (r.id === s.id ? { ...r, next_due_at: next, last_completed_at: now.toISOString() } : r)),
+      rows.map((r) =>
+        r.id === s.id ? { ...r, next_due_at: next, last_completed_at: now.toISOString() } : r,
+      ),
     );
     request<PlantSchedule>('POST', base(s) + s.id + '/complete', s.__scope).then(
       (saved) => {
-        schedules.setRows((rows) => rows.map((r) => (r.id === s.id ? { ...r, next_due_at: saved.next_due_at, last_completed_at: saved.last_completed_at } : r)));
+        schedules.setRows((rows) =>
+          rows.map((r) =>
+            r.id === s.id
+              ? { ...r, next_due_at: saved.next_due_at, last_completed_at: saved.last_completed_at }
+              : r,
+          ),
+        );
         app.toast(s.action + ' done for ' + s.plant_name);
       },
       (e: Error) => {
@@ -119,7 +64,9 @@ export default function Botany() {
       return;
     }
     setWatered((w) => ({ ...w, [plant.id]: true }));
-    request('POST', '/api/v1/botany/plants/' + plant.id + '/observations', plant.__scope, { kind: 'watering' }).then(
+    request('POST', '/api/v1/botany/plants/' + plant.id + '/observations', plant.__scope, {
+      kind: 'watering',
+    }).then(
       () => app.toast('Watering logged for ' + plant.name),
       (e: Error) => {
         setWatered((w) => ({ ...w, [plant.id]: false }));
@@ -161,7 +108,9 @@ export default function Botany() {
           <h2>Due for watering &amp; care</h2>
           {schedules.error ? <ErrorBox message={schedules.error} onRetry={schedules.reload} /> : null}
           {schedules.loading && schedules.rows.length === 0 ? <Loading what="schedules" /> : null}
-          {!schedules.loading && !schedules.error && due.length === 0 ? <p className="empty">Nothing is due in the next 24 hours.</p> : null}
+          {!schedules.loading && !schedules.error && due.length === 0 ? (
+            <p className="empty">Nothing is due in the next 24 hours.</p>
+          ) : null}
           <div className="list">
             {due.map((s) => {
               const label = dueLabel(s.next_due_at);
@@ -188,16 +137,22 @@ export default function Botany() {
           <h2 style={{ marginBottom: 10 }}>Plants</h2>
           {plants.error ? <ErrorBox message={plants.error} onRetry={plants.reload} /> : null}
           {plants.loading && plants.rows.length === 0 ? <Loading what="plants" /> : null}
-          {!plants.loading && !plants.error && plants.rows.length === 0 ? <p className="empty">No plants yet. Add your first one.</p> : null}
+          {!plants.loading && !plants.error && plants.rows.length === 0 ? (
+            <p className="empty">No plants yet. Add your first one.</p>
+          ) : null}
           <div className="cards">
             {plants.rows.map((plant) => {
-              const own = schedules.rows.filter((s) => s.plant_id === plant.id && s.__scope === plant.__scope);
+              const own = schedules.rows.filter(
+                (s) => s.plant_id === plant.id && s.__scope === plant.__scope,
+              );
               return (
                 <article className="card item-enter" key={plant.__scope + plant.id}>
                   <div className="row top">
                     <div className="grow">
                       <h3 className="ellipsis">{plant.name}</h3>
-                      <div className="small muted ellipsis">{[plant.species, plant.room].filter(Boolean).join(' · ') || 'No details'}</div>
+                      <div className="small muted ellipsis">
+                        {[plant.species, plant.room].filter(Boolean).join(' · ') || 'No details'}
+                      </div>
                     </div>
                     <ScopeBadge scope={plant.__scope} show={showScope} />
                   </div>
@@ -209,7 +164,9 @@ export default function Botany() {
                           <div className="grow small">
                             <span className="strong">{s.action}</span> · every {s.interval_days}d
                           </div>
-                          <span className={'badge ' + (label.overdue ? 'danger' : label.soon ? 'warn' : '')}>{label.text}</span>
+                          <span className={'badge ' + (label.overdue ? 'danger' : label.soon ? 'warn' : '')}>
+                            {label.text}
+                          </span>
                         </div>
                       );
                     })}
@@ -278,29 +235,29 @@ function PlantForm(props: { open: boolean; onClose: () => void; onSaved: () => v
     e.preventDefault();
     setBusy(true);
     const interval = parseInt(days, 10);
-    request<Plant>('POST', '/api/v1/botany/plants', scope, { name, species, room }).then(
-      (plant) => {
+    request<Plant>('POST', '/api/v1/botany/plants', scope, { name, species, room })
+      .then((plant) => {
         if (!interval) return undefined;
         return request('POST', '/api/v1/botany/plants/' + plant.id + '/schedules', scope, {
           action: 'Watering',
           interval_days: interval,
           next_due_at: new Date(Date.now() + interval * DAY).toISOString(),
         });
-      },
-    ).then(
-      () => {
-        setBusy(false);
-        setName('');
-        setSpecies('');
-        setRoom('');
-        props.onSaved();
-        app.toast('Plant added');
-      },
-      (err: unknown) => {
-        setBusy(false);
-        app.toast(errorMessage(err), 'error');
-      },
-    );
+      })
+      .then(
+        () => {
+          setBusy(false);
+          setName('');
+          setSpecies('');
+          setRoom('');
+          props.onSaved();
+          app.toast('Plant added');
+        },
+        (err: unknown) => {
+          setBusy(false);
+          app.toast(errorMessage(err), 'error');
+        },
+      );
   };
 
   return (
@@ -323,7 +280,13 @@ function PlantForm(props: { open: boolean; onClose: () => void; onSaved: () => v
         </div>
         <div className="field">
           <label htmlFor="pd">Water every (days, blank for no schedule)</label>
-          <input id="pd" className="input" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.replace(/[^0-9]/g, ''))} />
+          <input
+            id="pd"
+            className="input"
+            inputMode="numeric"
+            value={days}
+            onChange={(e) => setDays(e.target.value.replace(/[^0-9]/g, ''))}
+          />
         </div>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={props.onClose}>
@@ -368,7 +331,11 @@ function ScheduleForm(props: { plant: S<Plant> | null; onClose: () => void; onSa
   };
 
   return (
-    <Modal open={!!plant} onClose={props.onClose} title={plant ? 'Care schedule for ' + plant.name : 'Care schedule'}>
+    <Modal
+      open={!!plant}
+      onClose={props.onClose}
+      title={plant ? 'Care schedule for ' + plant.name : 'Care schedule'}
+    >
       <form onSubmit={submit}>
         <div className="form-row">
           <div className="field">
@@ -383,7 +350,13 @@ function ScheduleForm(props: { plant: S<Plant> | null; onClose: () => void; onSa
           </div>
           <div className="field">
             <label htmlFor="si">Every (days)</label>
-            <input id="si" className="input" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.replace(/[^0-9]/g, ''))} />
+            <input
+              id="si"
+              className="input"
+              inputMode="numeric"
+              value={days}
+              onChange={(e) => setDays(e.target.value.replace(/[^0-9]/g, ''))}
+            />
           </div>
         </div>
         <div className="modal-actions">

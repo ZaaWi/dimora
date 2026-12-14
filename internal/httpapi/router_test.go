@@ -94,12 +94,12 @@ func TestDomainHandlersScopeRequestsToSelectedWorkspace(t *testing.T) {
 	sessions := sessionFake{workspaces: make(map[[32]byte]auth.Workspace)}
 	issue := func(workspace string) string {
 		raw := sha256.Sum256([]byte(workspace))
-		sessions.workspaces[sha256.Sum256(raw[:])] = auth.Workspace{ID: workspace, Kind: auth.Personal}
+		sessions.workspaces[sha256.Sum256(raw[:])] = auth.Workspace{ID: workspace, Kind: auth.Personal, UserID: workspace}
 		return base64.RawURLEncoding.EncodeToString(raw[:])
 	}
 	alice, bob := issue(testAliceID), issue(testBobID)
 	items := &itemFake{}
-	router := New(Options{PublicOrigin: "http://home-keep.pi", PublicHost: "home-keep.pi"},
+	router := New(Options{Policy: familyFixture{}, PublicOrigin: "http://home-keep.pi", PublicHost: "home-keep.pi"},
 		auth.NewHandler(sessions, true), botany.NewHandler(plants, nil), inventory.NewHandler(items),
 		chores.NewHandler(nil), vitals.NewHandler(nil))
 
