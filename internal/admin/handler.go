@@ -99,7 +99,8 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var id string
-	err = h.mutate(r, "user.create", &id, func(tx pgx.Tx) error {
+	summary := "Created user @" + in.Username
+	err = h.mutate(r, "user.create", &summary, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO users (username,display_name,password_hash,is_admin)
  SELECT $1,$2,$3,$4 FROM users WHERE id=$5 AND is_admin AND NOT disabled FOR SHARE RETURNING id`, in.Username, in.DisplayName, hash, in.Admin, auth.FromContext(ctx).UserID).Scan(&id); err != nil {
 			return err
@@ -126,6 +127,7 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 	actor := auth.FromContext(ctx).UserID
 	deleting := r.Method == "DELETE"
 	var patch struct {
+		Revoke   bool    `json:"revoke_sessions"`
 		Name     *string `json:"display_name"`
 		Admin    *bool   `json:"is_admin"`
 		Disabled *bool   `json:"disabled"`
@@ -168,7 +170,8 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 	} else if hash != nil {
 		action = "user.reset_password"
 	}
-	err := h.mutate(r, action, &id, func(tx pgx.Tx) error {
+	var summary string
+	err := h.mutate(r, action, &summary, func(tx pgx.Tx) error {
 		// Lock administrators in a consistent order and recheck the actor after waiting.
 		rows, err := tx.Query(ctx, "SELECT id::text FROM users WHERE is_admin AND NOT disabled ORDER BY id FOR UPDATE")
 		if err != nil {
@@ -190,7 +193,40 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 		if !active {
 			return protected
 		}
+		var username string
+		if err := tx.QueryRow(ctx, "SELECT username FROM users WHERE id=$1 FOR UPDATE", id).Scan(&username); err != nil {
+			return err
+		}
+		changes := []string{}
+		if patch.Name != nil {
+			changes = append(changes, "display name updated")
+		}
+		if patch.Admin != nil {
+			if *patch.Admin {
+				changes = append(changes, "admin granted")
+			} else {
+				changes = append(changes, "admin removed")
+			}
+		}
+		if patch.Disabled != nil {
+			if disable {
+				changes = append(changes, "disabled")
+			} else {
+				changes = append(changes, "enabled")
+			}
+		}
+		if hash != nil {
+			changes = append(changes, "password reset")
+		}
+		if patch.Revoke {
+			changes = append(changes, "sessions revoked")
+		}
+		summary = "Updated user @" + username
+		if len(changes) > 0 {
+			summary += " (" + strings.Join(changes, ", ") + ")"
+		}
 		if deleting {
+			summary = "Deleted user @" + username
 			if err := tx.QueryRow(ctx, "SELECT id FROM workspaces WHERE owner_id=$1", id).Scan(&workspace); err != nil {
 				return err
 			}
@@ -205,7 +241,7 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 		if tag.RowsAffected() == 0 {
 			return pgx.ErrNoRows
 		}
-		if disable || hash != nil {
+		if patch.Revoke || disable || hash != nil {
 			_, err = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id=$1", id)
 		}
 		return err

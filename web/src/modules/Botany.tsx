@@ -17,7 +17,7 @@ import {
 
 const DAY = 24 * 60 * 60 * 1000;
 
-import { ClimateCard } from './Sensors';
+import { SensorCards } from './Sensors';
 export default function Botany() {
   const app = useApp();
   const plants = useScopedList<Plant>('/api/v1/botany/plants?limit=100', app.scopes);
@@ -102,7 +102,7 @@ export default function Botany() {
       </div>
 
       <div className="stack">
-        <ClimateCard />
+        <SensorCards url="/api/v1/botany/sensors" />
 
         <section className="card" aria-label="Due for care">
           <h2>Due for watering &amp; care</h2>

@@ -16,50 +16,27 @@ type Member = NonNullable<Identity['user']> & {
 };
 const path = '/api/v1/admin/users';
 
-function Accounts({ current }: { current: string }) {
-  const [members, setMembers] = useState<Member[]>();
-  const [error, setError] = useState('');
+function Accounts({
+  current,
+  members,
+  refresh,
+  save,
+}: {
+  current: string;
+  members: Member[];
+  refresh: () => void;
+  save: Save;
+}) {
   const [edit, setEdit] = useState<Member | null>();
-  const [version, reload] = useState(0);
-  useEffect(() => {
-    let live = true;
-    request<Member[]>('GET', path, 'personal').then(
-      (data) => {
-        if (live) {
-          setMembers(data);
-          setError('');
-        }
-      },
-      (e) => {
-        if (live) {
-          setMembers(undefined);
-          setError(errorMessage(e));
-        }
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [version]);
   return (
     <View>
       <div className="page-head">
-        <h1>Family accounts</h1>
+        <h1>Users</h1>
         <div className="spacer" />
         <button className="btn primary" onClick={() => setEdit(null)}>
-          Add member
+          Add user
         </button>
       </div>
-      {error ? (
-        <div role="alert" className="error-box">
-          {error}{' '}
-          <button className="btn sm" onClick={() => reload(version + 1)}>
-            Retry
-          </button>
-        </div>
-      ) : !members ? (
-        <p>Loading accounts…</p>
-      ) : null}
       <div className="cards">
         {members?.map((m) => (
           <section key={m.id} className="card member">
@@ -92,12 +69,26 @@ function Accounts({ current }: { current: string }) {
                 Manage
               </button>
             )}
+            {m.active_sessions > 0 && (
+              <button
+                className="btn sm ghost"
+                onClick={() => {
+                  if (window.confirm('Revoke all sessions for @' + m.username + '?'))
+                    save('PATCH', 'users/' + m.id, { revoke_sessions: true }).then(
+                      () => {
+                        if (m.id === current) window.location.reload();
+                      },
+                      () => {},
+                    );
+                }}
+              >
+                Revoke sessions
+              </button>
+            )}
           </section>
         ))}
       </div>
-      {edit !== undefined && (
-        <Editor member={edit} close={() => setEdit(undefined)} refresh={() => reload(version + 1)} />
-      )}
+      {edit !== undefined && <Editor member={edit} close={() => setEdit(undefined)} refresh={refresh} />}
     </View>
   );
 }
@@ -161,7 +152,7 @@ function Editor({
       onClose={() => {
         if (!busy) close();
       }}
-      title={member ? 'Manage @' + username : 'Add family member'}
+      title={member ? 'Manage @' + username : 'Add user'}
     >
       <form
         onSubmit={(e) => {
@@ -184,7 +175,7 @@ function Editor({
               id="member-user"
               required
               pattern="[a-z0-9_]{3,32}"
-              placeholder="dad"
+              autoComplete="off"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
@@ -238,7 +229,7 @@ function Editor({
             Cancel
           </button>
           <button className="btn primary" disabled={busy}>
-            {member ? 'Save changes' : 'Add member'}
+            {member ? 'Save changes' : 'Add user'}
           </button>
         </div>
       </form>
@@ -246,11 +237,12 @@ function Editor({
   );
 }
 
-const tabs = ['Users & Roles', 'App Permissions', 'Network Policy', 'Sensors', 'System & Health'];
-const apps = ['botany', 'inventory', 'chores', 'cassetto', 'vitals', 'sensors'];
+const tabs = ['Users & Groups', 'Network & Guest Access', 'Sensors & Integrations', 'System & Audit Log'];
+const apps = ['botany', 'inventory', 'chores', 'cassetto', 'vitals'];
 const base = '/api/v1/admin/';
 type Policy = {
   unknown_guest_mode: string;
+  unknown_guest_apps: string[];
   family_lan_default_apps: string[];
   new_member_default_apps: string[];
 };
@@ -279,24 +271,33 @@ type Source = {
   stale_after_sec: number;
   visibility: string;
   user_ids: string[];
+  group_ids: string[];
   linked_module?: string;
   linked_location_id?: string;
   sort_order: number;
   enabled: boolean;
 };
-type Settings = { policy: Policy; rules: Rule[]; sensors: Source[]; connection: Identity };
+type Group = { id?: string; name: string; description: string; user_ids: string[]; allowed_apps: string[] };
+type Settings = {
+  groups: Group[];
+  locations: { id: string; name: string; scope: string }[];
+  policy: Policy;
+  rules: Rule[];
+  sensors: Source[];
+  connection: Identity;
+};
 type Health = {
   build: string;
   connection: Identity;
   postgres: boolean;
-  redis: boolean;
+  redis?: boolean;
   pimix: boolean;
   total?: number;
   free?: number;
   queued: number;
   sync: boolean;
   connected: boolean;
-  audit: { actor_username: string; action: string; target: string; created_at: string }[];
+  audit: { actor_username: string; action: string; detail: string; created_at: string }[];
 };
 type Save = (method: string, endpoint: string, data?: unknown) => Promise<void>;
 
@@ -309,7 +310,7 @@ export default function Admin({ current }: { current: string }) {
   const [busy, lock] = useState(false);
   const app = useApp();
   useEffect(() => {
-    if (!tab || tab === 4) return;
+    if (tab === 3) return;
     let live = true;
     Promise.all([
       request<Settings>('GET', base + 'settings', 'personal'),
@@ -319,10 +320,14 @@ export default function Admin({ current }: { current: string }) {
         if (live) {
           set(data);
           list(members);
+          lock(false);
         }
       },
       (e) => {
-        if (live) fail(errorMessage(e));
+        if (live) {
+          fail(errorMessage(e));
+          lock(false);
+        }
       },
     );
     return () => {
@@ -338,9 +343,8 @@ export default function Admin({ current }: { current: string }) {
       reload((v) => v + 1);
     } catch (e) {
       fail(errorMessage(e));
-      throw e;
-    } finally {
       lock(false);
+      throw e;
     }
   };
   return (
@@ -349,6 +353,8 @@ export default function Admin({ current }: { current: string }) {
         {tabs.map((name, i) => (
           <button
             key={name}
+            disabled={busy}
+            aria-pressed={tab === i}
             className={'btn ' + (tab === i ? 'primary' : '')}
             onClick={() => {
               fail('');
@@ -366,17 +372,19 @@ export default function Admin({ current }: { current: string }) {
           {error}
         </div>
       )}
-      {tab === 0 ? (
-        <Accounts current={current} />
-      ) : tab === 4 ? (
+      {tab === 3 ? (
         <System />
       ) : !settings ? (
         <p>Loading…</p>
       ) : (
         <fieldset className="controls stack" disabled={busy}>
-          {tab === 1 ? (
-            <Permissions users={users} settings={settings} save={save} />
-          ) : tab === 2 ? (
+          {tab === 0 ? (
+            <>
+              <Accounts current={current} members={users} refresh={() => reload((v) => v + 1)} save={save} />
+              <Groups users={users} settings={settings} save={save} />
+              <Permissions users={users} settings={settings} save={save} />
+            </>
+          ) : tab === 1 ? (
             <Network settings={settings} save={save} />
           ) : (
             <Sources settings={settings} users={users} save={save} />
@@ -389,27 +397,99 @@ export default function Admin({ current }: { current: string }) {
 function toggle(values: string[], v: string) {
   return values.includes(v) ? values.filter((x) => x !== v) : [...values, v];
 }
-function Permissions({ users, settings, save }: { users: Member[]; settings: Settings; save: Save }) {
+type Management = { users: Member[]; settings: Settings; save: Save };
+function Groups({ users, settings, save }: Management) {
+  const [draft, edit] = useState<Group>();
+  const close = () => edit(undefined);
+  return (
+    <section className="card stack">
+      <div className="page-head">
+        <h2>Groups</h2>
+        <div className="spacer" />
+        {!draft && (
+          <button
+            className="btn"
+            onClick={() => edit({ name: '', description: '', user_ids: [], allowed_apps: [] })}
+          >
+            Add group
+          </button>
+        )}
+      </div>
+      {draft ? (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save(draft.id ? 'PUT' : 'POST', 'groups' + (draft.id ? '/' + draft.id : ''), {
+              name: draft.name,
+              description: draft.description,
+              user_ids: draft.user_ids,
+            }).then(close, () => {});
+          }}
+        >
+          <Field label="Group name" value={draft.name} change={(name) => edit({ ...draft, name })} />
+          <Field
+            label="Description"
+            value={draft.description}
+            change={(description) => edit({ ...draft, description })}
+          />
+          <h3>Members</h3>
+          <div className="choices">
+            {users.map((u) => (
+              <label key={u.id}>
+                <input
+                  type="checkbox"
+                  checked={draft.user_ids.includes(u.id)}
+                  onChange={() => edit({ ...draft, user_ids: toggle(draft.user_ids, u.id) })}
+                />{' '}
+                @{u.username}
+              </label>
+            ))}
+          </div>
+          <Buttons id={draft.id} endpoint="groups" save={save} close={close} />
+        </form>
+      ) : (
+        settings.groups.map((g) => (
+          <div key={g.id} className="row">
+            <div className="grow">
+              <strong>{g.name}</strong> · {g.user_ids.length} members
+              <p className="small muted">{g.description}</p>
+            </div>
+            <button className="btn sm" onClick={() => edit(g)}>
+              Edit
+            </button>
+          </div>
+        ))
+      )}
+    </section>
+  );
+}
+function Permissions({ users, settings, save, network = false }: Management & { network?: boolean }) {
   const p = settings.policy;
   const row = (
     label: string,
     values: string[],
     change?: (next: string[]) => Promise<void>,
-    family = false,
+    inherited: Group[] = [],
   ) => (
     <tr key={label}>
-      <th>{label}</th>
+      <th scope="row">{label}</th>
       {apps.map((key) => {
-        const privateOnly = family && ['vitals', 'cassetto'].includes(key);
+        const from = inherited.filter((g) => g.allowed_apps.includes(key)).map((g) => g.name);
+        const restricted =
+          network &&
+          (['vitals', 'cassetto'].includes(key) ||
+            (label === 'Unknown Guests' && p.unknown_guest_mode === 'deny_all'));
         return (
           <td key={key}>
             <input
               type="checkbox"
               aria-label={label + ' ' + key}
-              disabled={!change || privateOnly}
+              disabled={!change || restricted}
               checked={!change || values.includes(key)}
               onChange={() => change?.(toggle(values, key)).catch(() => {})}
             />
+            {from.length > 0 && <div className="small muted">via {from.join(', ')}</div>}
           </td>
         );
       })}
@@ -417,37 +497,51 @@ function Permissions({ users, settings, save }: { users: Member[]; settings: Set
   );
   return (
     <section className="card stack">
-      <h2>App permissions</h2>
-      <p>
-        Changes apply immediately. New member defaults apply when an account is created. Cassetto and Vitals
-        require a personal workspace.
+      <h2>{network ? 'Network tier app access' : 'Access matrix'}</h2>
+      <p className="muted small">
+        {network
+          ? 'Anonymous clients use the shared workspace. Deny All suspends guest grants. Cassetto and Vitals require sign-in.'
+          : 'Checkboxes control direct grants. Group access is additive. Defaults apply only when creating users.'}
       </p>
       <div className="scroll">
         <table>
           <thead>
             <tr>
-              <th>Access</th>
+              <th>{network ? 'Tier' : 'Principal'}</th>
               {apps.map((a) => (
-                <th key={a}>{a}</th>
+                <th key={a}>{title(a)}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {row(
-              'Family LAN',
-              p.family_lan_default_apps,
-              (v) => save('PUT', 'policy', { ...p, family_lan_default_apps: v }),
-              true,
-            )}
-            {row('New members', p.new_member_default_apps, (v) =>
-              save('PUT', 'policy', { ...p, new_member_default_apps: v }),
-            )}
-            {users.map((u) =>
-              row(
-                '@' + u.username,
-                u.allowed_apps,
-                u.is_admin ? undefined : (v) => save('PUT', 'permissions/' + u.id, { allowed_apps: v }),
-              ),
+            {network ? (
+              <>
+                {row('Trusted LAN', p.family_lan_default_apps, (v) =>
+                  save('PUT', 'policy', { ...p, family_lan_default_apps: v }),
+                )}
+                {row('Unknown Guests', p.unknown_guest_apps, (v) =>
+                  save('PUT', 'policy', { ...p, unknown_guest_apps: v }),
+                )}
+              </>
+            ) : (
+              <>
+                {row('New users', p.new_member_default_apps, (v) =>
+                  save('PUT', 'policy', { ...p, new_member_default_apps: v }),
+                )}
+                {settings.groups.map((g) =>
+                  row('Group · ' + g.name, g.allowed_apps, (v) =>
+                    save('PUT', 'groups/' + g.id + '/permissions', { allowed_apps: v }),
+                  ),
+                )}
+                {users.map((u) =>
+                  row(
+                    '@' + u.username,
+                    u.allowed_apps,
+                    u.is_admin ? undefined : (v) => save('PUT', 'permissions/' + u.id, { allowed_apps: v }),
+                    u.is_admin ? [] : settings.groups.filter((g) => g.user_ids.includes(u.id)),
+                  ),
+                )}
+              </>
             )}
           </tbody>
         </table>
@@ -455,17 +549,35 @@ function Permissions({ users, settings, save }: { users: Member[]; settings: Set
     </section>
   );
 }
+const labels: Record<string, string> = {
+  authenticated_member: 'Authenticated member',
+  family_lan: 'Trusted LAN',
+  unknown_guest: 'Unknown Guest',
+  deny_all: 'Deny All',
+  login_only: 'Login Required',
+  cidr: 'IPv4 CIDR',
+  ip: 'Single IPv4 address',
+  range: 'IPv4 range',
+  admin_only: 'Admin Only',
+  specific_users: 'Selected Users & Groups',
+  pimix_state: 'pi-mix state',
+  pimix_metric: 'pi-mix metric',
+  http_json: 'HTTP JSON',
+};
+function title(key: string) {
+  return labels[key] || key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
+}
 function Connection({ c }: { c: Identity }) {
   return (
     <section className="card stack">
-      <h2>Your Current Connection</h2>
+      <h2>Current Connection</h2>
       <p>
-        {c.client_ip || 'Unknown IP'} · {c.tier} · {c.network_label || 'No matching rule'}
+        {c.client_ip || 'Unknown IP'} · {title(c.tier)} · {c.network_label || 'No matching rule'}
       </p>
       {c.ip_warning ? (
         <p role="alert" className="error-box">
-          Client IP missing, inconsistent or on the pod network. Check Traefik forwarding and SNAT. Family LAN
-          access is disabled for this connection.
+          Client IP missing, inconsistent or on the pod network. Check Traefik forwarding and SNAT. Trusted
+          LAN access is disabled for this connection.
         </p>
       ) : (
         <span className="badge ok">Client IP detected</span>
@@ -488,10 +600,19 @@ function Field({
     <label className="field">
       {label}
       {options ? (
-        <select className="input" value={value || ''} onChange={(e) => change(e.target.value)}>
+        <select
+          className="input"
+          aria-label={label}
+          value={value || ''}
+          onChange={(e) => change(e.target.value)}
+        >
           {options.map((o) => (
             <option key={o} value={o}>
-              {o || 'None'}
+              {label === 'Visibility' && o === 'family_lan'
+                ? 'Trusted LAN + Members'
+                : options[0]?.match(/^(sensor_|dht11)/)
+                  ? o
+                  : title(o) || 'None'}
             </option>
           ))}
         </select>
@@ -540,6 +661,31 @@ function Buttons({
 }
 function Network({ settings, save }: { settings: Settings; save: Save }) {
   const [r, edit] = useState<Rule>();
+  function move(index: number, delta: number) {
+    const ids = settings.rules.map((rule) => rule.id);
+    const other = index + delta;
+    [ids[index], ids[other]] = [ids[other], ids[index]];
+    save('PUT', 'rules/order', { ids }).catch(() => {});
+  }
+  const [connection, setConnection] = useState(settings.connection);
+  useEffect(() => {
+    setConnection(settings.connection);
+    let live = true;
+    const timer = window.setInterval(
+      () =>
+        request<Settings>('GET', base + 'settings', 'personal').then(
+          (data) => {
+            if (live) setConnection(data.connection);
+          },
+          () => {},
+        ),
+      30000,
+    );
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [settings]);
   const p = settings.policy;
   function field(key: keyof Rule, label: string, options?: string[]) {
     if (!r) return null;
@@ -555,7 +701,8 @@ function Network({ settings, save }: { settings: Settings; save: Save }) {
   const close = () => edit(undefined);
   return (
     <>
-      <Connection c={settings.connection} />
+      <Connection c={connection} />
+      <Permissions network users={[]} settings={settings} save={save} />
       <section className="card stack">
         <Field
           label="Unknown guest access"
@@ -572,6 +719,7 @@ function Network({ settings, save }: { settings: Settings; save: Save }) {
             save('PUT', 'policy', { ...p, unknown_guest_mode: v }).catch(() => {});
           }}
         />
+        <h2>IPv4 rules</h2>
         <p className="small muted">
           Lower priority numbers match first. Deny wins ties. Deny rules block anonymous access and sign-in.
         </p>
@@ -584,9 +732,9 @@ function Network({ settings, save }: { settings: Settings; save: Save }) {
           >
             <div className="cards">
               {field('label', 'Rule name')}
-              {field('kind', 'Match', ['cidr', 'range'])}
-              {r.kind === 'cidr' ? (
-                field('cidr', 'IPv4 CIDR (192.168.10.0/24)')
+              {field('kind', 'Match', ['cidr', 'range', 'ip'])}
+              {r.kind !== 'range' ? (
+                field('cidr', r.kind === 'ip' ? 'IPv4 address' : 'IPv4 CIDR')
               ) : (
                 <>
                   {field('range_start', 'First IPv4 address')}
@@ -627,17 +775,74 @@ function Network({ settings, save }: { settings: Settings; save: Save }) {
             >
               Add rule
             </button>
-            {settings.rules.map((rule) => (
-              <div className="row" key={rule.id}>
-                <span className="grow">
-                  {rule.priority} · {rule.label} · {rule.cidr || rule.range_start + ' – ' + rule.range_end} ·{' '}
-                  {rule.enabled ? rule.tier : 'Disabled'}
-                </span>
-                <button className="btn" onClick={() => edit(rule)}>
-                  Edit
-                </button>
-              </div>
-            ))}
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Priority</th>
+                    <th>Rule</th>
+                    <th>Match</th>
+                    <th>Tier</th>
+                    <th>Enabled</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {settings.rules.map((rule, i) => (
+                    <tr key={rule.id}>
+                      <th>
+                        <button
+                          className="btn sm"
+                          aria-label={'Move ' + rule.label + ' up'}
+                          disabled={i === 0}
+                          onClick={() => move(i, -1)}
+                        >
+                          ↑
+                        </button>{' '}
+                        {rule.priority}{' '}
+                        <button
+                          className="btn sm"
+                          aria-label={'Move ' + rule.label + ' down'}
+                          disabled={i === settings.rules.length - 1}
+                          onClick={() => move(i, 1)}
+                        >
+                          ↓
+                        </button>
+                      </th>
+                      <td>{rule.label}</td>
+                      <td>{rule.cidr || rule.range_start + ' – ' + rule.range_end}</td>
+                      <td>{title(rule.tier)}</td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          aria-label={'Enable ' + rule.label}
+                          onChange={() =>
+                            save('PUT', 'rules/' + rule.id, { ...rule, enabled: !rule.enabled }).catch(
+                              () => {},
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <button
+                          className="btn sm"
+                          onClick={() =>
+                            edit(
+                              rule.cidr?.endsWith('/32')
+                                ? { ...rule, kind: 'ip', cidr: rule.cidr.slice(0, -3) }
+                                : rule,
+                            )
+                          }
+                        >
+                          Edit
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </>
         )}
       </section>
@@ -676,6 +881,7 @@ function Sources({ settings, save, users }: { settings: Settings; save: Save; us
               sort_order: 100,
               visibility: 'admin_only',
               user_ids: [],
+              group_ids: [],
             })
           }
         >
@@ -688,7 +894,12 @@ function Sources({ settings, save, users }: { settings: Settings; save: Save; us
                 {x.room} · {x.label}
               </h2>
               <p>
-                {x.enabled ? x.visibility : 'Disabled'} · {x.adapter}
+                {x.enabled
+                  ? x.visibility === 'family_lan'
+                    ? 'Trusted LAN + Members'
+                    : title(x.visibility)
+                  : 'Disabled'}{' '}
+                · {title(x.adapter)} · {title(x.linked_module || 'none')}
               </p>
               <button className="btn" onClick={() => edit(x)}>
                 Edit
@@ -708,6 +919,7 @@ function Sources({ settings, save, users }: { settings: Settings; save: Save; us
         edit({
           ...s,
           [key]: typeof s[key] === 'number' ? Number(v) : v,
+          linked_location_id: key === 'linked_module' ? undefined : s.linked_location_id,
           config: key === 'adapter' ? configs[v] : s.config,
         });
       }}
@@ -736,14 +948,31 @@ function Sources({ settings, save, users }: { settings: Settings; save: Save; us
       <div className="cards">
         {field('slug', 'Slug')}
         {field('label', 'Label')}
-        {field('room', 'Room')}
+        {field('room', 'Zone / room')}
         {field('kind', 'Kind', ['temperature', 'humidity', 'light', 'weight', 'soil_moisture', 'custom'])}
         {field('unit', 'Unit')}
         {field('decimals', 'Decimal places')}
         {field('stale_after_sec', 'Stale after (seconds)')}
         {field('sort_order', 'Order')}
-        {field('linked_module', 'Linked app', ['', 'botany'])}
-        {field('linked_location_id', 'Inventory location ID (optional)')}
+        {field('linked_module', 'Attachment', ['', 'botany', 'inventory'])}
+        {s.linked_module === 'inventory' && (
+          <label className="field">
+            Location
+            <select
+              className="input"
+              required
+              value={s.linked_location_id || ''}
+              onChange={(e) => edit({ ...s, linked_location_id: e.target.value })}
+            >
+              <option value="">Select location</option>
+              {settings.locations.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.scope === 'home' ? 'Shared' : 'Personal'} · {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <div className="cards">
         {field('adapter', 'Adapter', Object.keys(configs))}
@@ -776,6 +1005,16 @@ function Sources({ settings, save, users }: { settings: Settings; save: Save; us
       </div>
       {s.visibility === 'specific_users' && (
         <div className="choices">
+          {settings.groups.map((g) => (
+            <label key={g.id}>
+              <input
+                type="checkbox"
+                checked={s.group_ids.includes(g.id!)}
+                onChange={() => edit({ ...s, group_ids: toggle(s.group_ids, g.id!) })}
+              />{' '}
+              Group · {g.name}
+            </label>
+          ))}
           {users
             .filter((u) => !u.is_admin)
             .map((u) => (
@@ -841,11 +1080,14 @@ function System() {
   if (error || !h) return <p>{error || 'Checking services…'}</p>;
   return (
     <>
-      <Connection c={h.connection} />
       <section className="card stack">
         <h2>System & Health</h2>
         <div className="choices">
-          {Object.entries({ PostgreSQL: h.postgres, Redis: h.redis, 'pi-mix': h.pimix }).map(([k, v]) => (
+          {Object.entries({
+            PostgreSQL: h.postgres,
+            ...(h.redis === undefined ? {} : { Redis: h.redis }),
+            'pi-mix': h.pimix,
+          }).map(([k, v]) => (
             <span key={k} className={'badge ' + (v ? 'ok' : 'warn')}>
               {k} · {v ? 'Available' : 'Unavailable'}
             </span>
@@ -865,7 +1107,7 @@ function System() {
         <h2>Audit log</h2>
         {h.audit?.map((a, i) => (
           <p key={i}>
-            <strong>{a.actor_username}</strong> · {a.action} · {a.target}
+            <strong>{a.actor_username}</strong> · {a.detail || title(a.action.replace('.', ' '))}
             <br />
             <small>{new Date(a.created_at).toLocaleString()}</small>
           </p>

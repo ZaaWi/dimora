@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { request } from '../api';
-import { View } from '../ui';
+import type { Scope } from '../api';
 
 export type Reading = {
   id: string;
@@ -17,13 +17,13 @@ const path = '/api/v1/sensors/sources';
 export function formatReading(s: Reading) {
   return s.value == null ? '—' : s.value.toFixed(s.decimals) + ' ' + s.unit;
 }
-function useReadings(url: string) {
+function useReadings(url: string, scope: Scope) {
   const [rows, setRows] = useState<Reading[]>();
   const [error, setError] = useState(false);
   useEffect(() => {
     let live = true;
     const load = () =>
-      request<Reading[]>('GET', url).then(
+      request<Reading[]>('GET', url, scope).then(
         (data) => {
           if (live) {
             setError(false);
@@ -43,63 +43,44 @@ function useReadings(url: string) {
       live = false;
       window.clearInterval(timer);
     };
-  }, [url]);
+  }, [url, scope]);
   return { rows, error };
 }
-export function ClimateCard() {
-  const { rows } = useReadings('/api/v1/botany/environment');
-  return rows?.length ? (
-    <section className="card">
-      <h2>Garden climate</h2>
-      <div className="stat-row">
-        {rows.map((s) => (
-          <div key={s.id} className="stat">
-            <div className="value">{formatReading(s)}</div>
-            <div className="name">
-              {s.room} · {s.label} · {s.status}
-            </div>
-          </div>
-        ))}
-      </div>
-    </section>
-  ) : null;
-}
-export default function Sensors() {
-  const { rows, error } = useReadings(path);
-  const rooms = Array.from(new Set(rows?.map((s) => s.room)));
+export function SensorCards({
+  url,
+  scope = 'home',
+  overview = false,
+}: {
+  url: string;
+  scope?: Scope;
+  overview?: boolean;
+}) {
+  const { rows, error } = useReadings(url, scope);
+  if (error) return <p role="alert">Sensor readings unavailable</p>;
+  if (!rows?.length) return null;
   return (
-    <View>
-      <h1>Room sensors</h1>
-      {error ? (
-        <p role="alert">Couldn’t load sensors.</p>
-      ) : !rows ? (
-        <p>Loading readings…</p>
-      ) : !rooms.length ? (
-        <p>No sensors are available.</p>
-      ) : (
-        rooms.map((room) => (
-          <section className="section" key={room}>
-            <h2>{room}</h2>
-            <div className="cards">
-              {rows
-                .filter((s) => s.room === room)
-                .map((s) => (
-                  <Card key={s.id} s={s} />
-                ))}
-            </div>
-          </section>
-        ))
+    <section className={overview ? 'choices telemetry' : 'cards'} aria-label="Sensor readings">
+      {rows.map((s) =>
+        overview ? (
+          <span key={s.id} className="pill">
+            {s.room} · {s.label} · {formatReading(s)} · {s.status}
+          </span>
+        ) : (
+          <Card key={s.id} s={s} scope={scope} />
+        ),
       )}
-    </View>
+    </section>
   );
 }
-function Card({ s }: { s: Reading }) {
+function Card({ s, scope }: { s: Reading; scope: Scope }) {
   const [open, toggle] = useState(false);
   const [range, setRange] = useState('24h');
   return (
     <article className="card stack">
       <div className="row">
-        <h3 className="grow">{s.label}</h3>
+        <h3 className="grow">
+          {s.room} · {s.label}
+        </h3>
         <span className={'badge ' + (s.status === 'live' ? 'ok' : 'warn')}>{s.status}</span>
       </div>
       <strong className="reading">{formatReading(s)}</strong>
@@ -120,18 +101,18 @@ function Card({ s }: { s: Reading }) {
               </button>
             ))}
           </div>
-          <Chart key={range} s={s} range={range} />
+          <Chart scope={scope} key={range} s={s} range={range} />
         </div>
       )}
     </article>
   );
 }
-function Chart({ s, range }: { s: Reading; range: string }) {
+function Chart({ s, range, scope }: { scope: Scope; s: Reading; range: string }) {
   const [points, set] = useState<Point[]>();
   const [error, fail] = useState(false);
   useEffect(() => {
     let live = true;
-    request<Point[]>('GET', path + '/' + s.id + '/history?range=' + range).then(
+    request<Point[]>('GET', path + '/' + s.id + '/history?range=' + range, scope).then(
       (p) => {
         if (live) set(p);
       },
@@ -142,7 +123,7 @@ function Chart({ s, range }: { s: Reading; range: string }) {
     return () => {
       live = false;
     };
-  }, [range, s.id]);
+  }, [range, s.id, scope]);
   if (error || !points?.length)
     return (
       <p className="muted small">

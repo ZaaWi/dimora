@@ -380,7 +380,7 @@ function Gallery() {
                   if (
                     a.shared_with_home ||
                     window.confirm(
-                      'Share all current and future files in this album with signed-in household members?',
+                      'Share all current and future files in this album with users with Cassetto access?',
                     )
                   )
                     void mutate('albums/' + a.id, 'PATCH', { shared_with_home: !a.shared_with_home });
@@ -402,7 +402,7 @@ function Gallery() {
         </section>
       ) : (
         <>
-          {shared && <h2>Shared with Household</h2>}
+          {shared && <h2>Shared with users</h2>}
           {viewing && (
             <div className="cas-row">
               <button
@@ -444,7 +444,7 @@ function Gallery() {
                       const group = albums.find((a) => a.id === e.target.value);
                       if (
                         !group?.shared_with_home ||
-                        window.confirm('This album is shared with the household. Continue?')
+                        window.confirm('This album is shared with all Cassetto users. Continue?')
                       )
                         void mutate('items', 'PATCH', { album_id: group?.id || '' });
                     }}
@@ -463,11 +463,11 @@ function Gallery() {
                   <button
                     className="btn"
                     onClick={() => {
-                      if (window.confirm('Share these files with signed-in household members?'))
+                      if (window.confirm('Share these files with users with Cassetto access?'))
                         void mutate('items', 'PATCH', { shared_with_home: true });
                     }}
                   >
-                    Share with Household
+                    Share with users
                   </button>
                   <button
                     className="btn"
@@ -601,7 +601,7 @@ export default function Cassetto() {
         <section className="card lock-card">
           <LockIcon size={36} />
           <h2>Your private vault</h2>
-          <p>Sign in to save files and see what your household has shared.</p>
+          <p>Sign in to save files and see shared files.</p>
           <button className="btn primary" onClick={app.openSignIn}>
             Sign in
           </button>

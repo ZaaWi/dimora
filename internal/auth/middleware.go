@@ -55,7 +55,12 @@ func (h *Handler) Workspace(next http.Handler) http.Handler {
 				return
 			}
 		}
-		ctx := context.WithValue(r.Context(), callerKey{}, caller(r.Context(), ws))
+		c := caller(r.Context(), ws)
+		if c.Blocked {
+			httpx.Error(w, 403, "network access denied")
+			return
+		}
+		ctx := context.WithValue(r.Context(), callerKey{}, c)
 		if mode == Home {
 			ws = Workspace{ID: homeID, Kind: Home}
 		}

@@ -59,12 +59,6 @@ CREATE TABLE sensor_source_users (
  source_id uuid REFERENCES sensor_sources(id) ON DELETE CASCADE,
  user_id uuid REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(source_id,user_id)
 );
-INSERT INTO sensor_sources(slug,label,room,kind,adapter,config,unit,decimals,enabled,sort_order) VALUES
- ('bedroom-temp','Temperature','My Bedroom','temperature','pimix_state','{"field":"dht11.temp_c","metric":"sensor_temp_c"}','°C',1,true,10),
- ('bedroom-humidity','Humidity','My Bedroom','humidity','pimix_state','{"field":"dht11.humidity_pct","metric":"sensor_humidity_pct"}','%',1,true,20),
- ('bedroom-light','Light','My Bedroom','light','pimix_state','{"field":"ldr.analog","metric":"sensor_analog"}','ADC',0,true,30),
- ('bedroom-scale','Scale','My Bedroom','weight','pimix_metric','{"metric":"sensor_weight_kg"}','kg',2,false,40);
-
 CREATE TABLE admin_audit_log (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,

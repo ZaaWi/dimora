@@ -284,7 +284,7 @@ function Grocery() {
           <input className="input" style={{ width: 80 }} aria-label="Quantity" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
           {app.authenticated ? (
             <select className="input" style={{ width: 130 }} aria-label="Workspace" value={scope} onChange={(e) => setScope(e.target.value as Scope)}>
-              <option value="home">Home</option>
+              <option value="home">Shared</option>
               <option value="personal">Personal</option>
             </select>
           ) : null}

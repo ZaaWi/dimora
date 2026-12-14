@@ -38,6 +38,7 @@ type Display struct {
 	Kind     string `json:"kind"`
 	Unit     string `json:"unit"`
 	Decimals int    `json:"decimals"`
+	Location string `json:"linked_location_id,omitempty"`
 	Linked   string `json:"linked_module,omitempty"`
 }
 type Source struct {
@@ -47,7 +48,7 @@ type Source struct {
 	Stale      int64    `json:"stale_after_sec"`
 	Visibility string   `json:"visibility"`
 	Users      []string `json:"user_ids"`
-	Location   string   `json:"linked_location_id,omitempty"`
+	Groups     []string `json:"group_ids"`
 	Order      int      `json:"sort_order"`
 	Enabled    bool     `json:"enabled"`
 }
@@ -85,15 +86,26 @@ func (s Source) visible(c auth.Caller) bool {
 	}
 	switch s.Visibility {
 	case "specific_users":
-		return c.User != nil && slices.Contains(s.Users, c.User.ID)
+		if c.User == nil {
+			return false
+		}
+		for _, id := range s.Groups {
+			if slices.Contains(c.Groups, id) {
+				return true
+			}
+		}
+		return slices.Contains(s.Users, c.User.ID)
 	case "family_lan":
 		return c.Tier == "family_lan" || c.Tier == "authenticated_member"
 	}
 	return false
 }
-func (h *Hub) Sources(ctx context.Context) ([]Source, error) {
+func (h *Hub) Sources(ctx context.Context) ([]Source, error) { return h.sources(ctx, "") }
+func (h *Hub) sources(ctx context.Context, workspace string) ([]Source, error) {
 	var out []Source
-	err := h.DB.QueryRow(ctx, `SELECT coalesce(jsonb_agg(to_jsonb(s)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM sensor_source_users WHERE source_id=s.id)) ORDER BY room,sort_order,slug),'[]') FROM sensor_sources s`).Scan(&out)
+	err := h.DB.QueryRow(ctx, `SELECT coalesce(jsonb_agg(to_jsonb(s)||jsonb_build_object('group_ids',ARRAY(SELECT group_id FROM sensor_source_groups WHERE source_id=s.id),'user_ids',ARRAY(SELECT user_id FROM sensor_source_users WHERE source_id=s.id)) ORDER BY room,sort_order,slug),'[]') FROM sensor_sources s
+ WHERE $1='' OR linked_module='botany' OR (linked_module='inventory' AND EXISTS (
+ SELECT FROM inventory_locations WHERE id=s.linked_location_id AND workspace_id=nullif($1,'')::uuid))`, workspace).Scan(&out)
 	return out, err
 }
 func number(v any) (float64, bool) {
@@ -241,22 +253,32 @@ func (h *Hub) history(ctx context.Context, s Source, seconds int64, agg string) 
 	return points, nil
 }
 func (h *Hub) Register(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/sensors/sources", h.list)
+	m.HandleFunc("GET /api/v1/botany/sensors", h.list)
+	m.HandleFunc("GET /api/v1/inventory/sensors", h.list)
+	m.HandleFunc("GET /api/v1/inventory/locations/{id}/sensors", h.list)
 	m.HandleFunc("GET /api/v1/sensors/sources/{id}/history", h.series)
 	m.HandleFunc("GET /api/v1/botany/environment", h.list)
 	m.HandleFunc("GET /api/v1/botany/climate/state", h.list)
 }
 func (h *Hub) list(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sources, err := h.Sources(ctx)
+	sources, err := h.sources(ctx, auth.FromContext(ctx).ID)
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
 	}
-	garden := strings.HasPrefix(r.URL.Path, "/api/v1/botany/")
+	app := "botany"
+	loc := r.PathValue("id")
+	if strings.HasPrefix(r.URL.Path, "/api/v1/inventory/") {
+		app = "inventory"
+		if loc != "" && !httpx.UUID(loc) {
+			httpx.Error(w, 400, "invalid location")
+			return
+		}
+	}
 	visible := []Source{}
 	for _, s := range sources {
-		if s.visible(auth.Current(ctx)) && (!garden || s.Linked == "botany") {
+		if s.Linked == app && (loc == "" || s.Location == loc) && s.visible(auth.Current(ctx)) {
 			visible = append(visible, s)
 		}
 	}
@@ -280,7 +302,7 @@ func (h *Hub) series(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	sources, err := h.Sources(ctx)
+	sources, err := h.sources(ctx, auth.FromContext(ctx).ID)
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
@@ -289,12 +311,14 @@ func (h *Hub) series(w http.ResponseWriter, r *http.Request) {
 		if s.ID != id || !s.visible(auth.Current(ctx)) {
 			continue
 		}
-		points, err := h.history(ctx, s, seconds, "avg")
-		if err != nil {
-			httpx.Error(w, 502, "sensor history unavailable")
-			return
-		}
-		httpx.JSON(w, 200, points)
+		auth.RequireApp(s.Linked, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			points, err := h.history(ctx, s, seconds, "avg")
+			if err != nil {
+				httpx.Error(w, 502, "sensor history unavailable")
+				return
+			}
+			httpx.JSON(w, 200, points)
+		})).ServeHTTP(w, r)
 		return
 	}
 	httpx.Error(w, 404, "source unavailable")

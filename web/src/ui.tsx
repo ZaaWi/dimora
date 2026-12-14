@@ -145,7 +145,7 @@ export function Modal(props: { open: boolean; onClose: () => void; title: string
 
 export function ScopeBadge({ scope, show }: { scope: Scope; show: boolean }) {
   if (!show) return null;
-  return <span className={'badge ' + (scope === 'home' ? 'home' : '')}>{scope === 'home' ? 'Home' : 'Personal'}</span>;
+  return <span className={'badge ' + (scope === 'home' ? 'home' : '')}>{scope === 'home' ? 'Shared' : 'Personal'}</span>;
 }
 
 export function ScopePicker({ value, onChange }: { value: Scope; onChange: (scope: Scope) => void }) {
@@ -155,7 +155,7 @@ export function ScopePicker({ value, onChange }: { value: Scope; onChange: (scop
     <div className="field">
       <label>Workspace</label>
       <select className="input" value={value} onChange={(e) => onChange(e.target.value as Scope)}>
-        <option value="home">Home (shared)</option>
+        <option value="home">Shared</option>
         <option value="personal">Personal (private)</option>
       </select>
     </div>

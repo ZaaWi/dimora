@@ -71,7 +71,7 @@ func run(ctx context.Context) error {
 	hub := &sensors.Hub{DB: pool, Climate: climate}
 	control := admin.New(pool, vault.RemoveWorkspace)
 	control.Hub, control.Redis, control.Disk, control.Build = hub, redis, vault.Disk, build
-	handler := httpapi.New(httpapi.Options{Cassetto: vault, Admin: control, Policy: &governance.Cache{DB: pool}, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, Sensors: hub,
+	handler := httpapi.New(httpapi.Options{DB: pool, Cassetto: vault, Admin: control, Policy: &governance.Cache{DB: pool}, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, Sensors: hub,
 		Build: build, PublicOrigin: cfg.PublicOrigin, PublicHost: cfg.PublicHost, CheckReady: pool.Ping,
 		Static: web.Dist(), AlertHosts: cfg.AlertHosts, PublicOriginAliases: cfg.PublicOriginAliases,
 	}, auth.NewHandler(accounts, cfg.PersonalEnabled).PublicRegistration(cfg.PublicRegistrationEnabled), botany.NewHandler(botany.NewStore(pool), climate),

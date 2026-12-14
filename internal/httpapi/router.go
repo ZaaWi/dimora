@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"home-keep/internal/governance"
+
 	"io/fs"
 	"net/http"
 	"net/netip"
@@ -10,17 +10,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"home-keep/internal/admin"
 	"home-keep/internal/auth"
 	"home-keep/internal/botany"
 	"home-keep/internal/cassetto"
 	"home-keep/internal/chores"
+	"home-keep/internal/governance"
 	"home-keep/internal/httpx"
 	"home-keep/internal/inventory"
 	"home-keep/internal/vitals"
 )
 
 type Options struct {
+	DB                  *pgxpool.Pool
 	Policy              governance.Provider
 	TrustedProxyCIDRs   []netip.Prefix
 	Sensors             interface{ Register(*http.ServeMux) }
@@ -41,6 +44,9 @@ type Options struct {
 func New(options Options, accounts *auth.Handler, plants *botany.Handler, supplies *inventory.Handler,
 	tasks *chores.Handler, health *vitals.Handler) http.Handler {
 	domains := http.NewServeMux()
+	if options.DB != nil {
+		registerCounts(domains, options.DB)
+	}
 	plants.RegisterRoutes(domains)
 	supplies.RegisterRoutes(domains)
 	tasks.RegisterRoutes(domains)
@@ -63,7 +69,7 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 	api := http.NewServeMux()
 	accounts.RegisterRoutes(api)
 	if options.Admin != nil {
-		api.Handle("/api/v1/admin/", accounts.RequireAdmin(options.Admin.Routes()))
+		api.Handle("/api/v1/admin/", accounts.RequireAdmin(auth.RequireApp("admin", options.Admin.Routes())))
 	}
 	if options.Cassetto != nil {
 		options.Cassetto.Register(api, accounts)
@@ -71,8 +77,10 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 	}
 	if options.Sensors != nil {
 		options.Sensors.Register(domains)
+		// History resolves its app from the stored attachment.
+		api.Handle("/api/v1/sensors/", accounts.Workspace(domains))
 	}
-	for _, key := range []string{"botany", "inventory", "chores", "vitals", "sensors"} {
+	for _, key := range []string{"botany", "inventory", "chores", "vitals"} {
 		api.Handle("/api/v1/"+key+"/", accounts.Workspace(auth.RequireApp(key, domains)))
 	}
 	api.HandleFunc("GET /api/alerts", tasks.Alerts)
@@ -163,7 +171,7 @@ func alertHost(r *http.Request, hosts []string) bool {
 }
 
 // Only the immediate socket peer establishes trust. Never follow an
-// untrusted hop further left, even if the prefix looks like a family IP.
+// untrusted hop further left, even if the prefix looks like a trusted IP.
 func clientIP(r *http.Request, proxies []netip.Prefix) netip.Addr {
 	var invalid netip.Addr
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)

@@ -1,21 +1,21 @@
 # Dimora architecture
 
-Dimora is a Go modular monolith for shared household organization and private personal records. It serves accounts, workspaces, Botany, Inventory, Chores, Vitals, Sensors, Admin and Cassetto through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
+Dimora is a Go modular monolith for shared and personal workspaces. It serves accounts, workspaces, Botany, Inventory, Chores, Vitals, contextual sensors, Admin and Cassetto through the standard-library HTTP router. Each domain owns its HTTP handlers, records and PostgreSQL queries. `cmd/server` loads configuration, opens and migrates PostgreSQL, wires optional clients, and shuts down gracefully on SIGINT or SIGTERM.
 
 ## Workspaces and authentication
 
 | Request | Workspace |
 | --- | --- |
-| No credentials and no `X-Workspace` | Shared Home workspace |
-| `X-Workspace: home` | Shared Home workspace. Any supplied token must still be valid. |
+| No credentials and no `X-Workspace` | Shared workspace |
+| `X-Workspace: home` | Shared workspace. Any supplied token must still be valid. |
 | Valid session cookie or bearer token | The session owner's Personal workspace |
 | `X-Workspace: personal` | The session owner's Personal workspace. A valid token is required. |
 
-The launcher at `#/portal` uses `GET /api/v1/auth/me` for identity and allowed apps. Selecting Home preserves the caller's identity. A member's individual grants apply in both workspaces. Administrators have all apps. Vitals and Cassetto always require personal sessions, including native media downloads. New accounts receive a snapshot of the new member preset.
+The launcher at `#/portal` uses `GET /api/v1/auth/me` for identity and allowed apps. Selecting Shared preserves identity. Effective access combines direct grants with all group grants in both workspaces. Clearing a direct grant leaves inherited access intact. Administrators have all apps. Vitals and Cassetto always require personal sessions, including native media downloads. New accounts receive a snapshot of the new member preset.
 
-Anonymous access starts at `login_only` with no trusted networks. Sign in with a provisioned administrator before adding IPv4 rules at `#/admin`. Lower priorities match first and deny wins ties. Deny and unmatched `deny_all` block new sign-ins, so verify a matching Family LAN rule before enabling `deny_all`. Authenticated sessions keep their member permissions. Network and permission changes invalidate the process cache. The single-replica deployment also refreshes it every 30 seconds.
+Anonymous access starts at `login_only` with no trusted networks or guest apps. In Network & Guest Access, set separate Trusted LAN and Unknown Guest grants for Botany, Inventory and Chores. Unknown guests with no grants see only sign-in. Single addresses are stored as /32 rules. Edit priority to reorder rules. Sign in with a provisioned administrator before adding IPv4 rules at `#/admin`. Lower priorities match first and deny wins ties. Deny and unmatched `deny_all` block new sign-ins, so verify a matching Trusted LAN rule before enabling `deny_all`. Authenticated sessions keep their member permissions. Network and permission changes invalidate the process cache. The single-replica deployment also refreshes it every 30 seconds.
 
-Set `TRUSTED_PROXY_CIDRS` to comma-separated ingress proxy prefixes. Local development trusts none. The cluster deployment trusts the pod prefix and relies on the ingress NetworkPolicy to limit peers. Invalid forwarding chains and addresses in 10.42.0.0/16 cannot grant LAN access. Check the current connection under System & Health. Keep the Traefik route on the LAN perimeter. Dimora validates the API host and browser origin against `PUBLIC_ORIGIN`.
+Set `TRUSTED_PROXY_CIDRS` to comma-separated ingress proxy prefixes. Local development trusts none. The cluster deployment trusts the pod prefix and relies on the ingress NetworkPolicy to limit peers. Invalid forwarding chains and addresses on the pod overlay cannot grant anonymous app access. Check the current connection under Network & Guest Access. Keep the Traefik route on the LAN perimeter. Dimora validates the API host and browser origin against `PUBLIC_ORIGIN`.
 
 Administrators provision accounts at `#/admin`. Public registration is off by default. Login and registration set a host-only HttpOnly, SameSite=Strict cookie scoped to `/api/v1/`, with Secure on HTTPS. Cookie clients send `X-Workspace: personal` on authenticated requests. Existing bearer sessions remain valid until expiry. Browsers upgrading from local storage must sign in again. Registration transactionally creates a user, their Personal workspace and their first session. PostgreSQL stores bcrypt password hashes and digests of random 256-bit session tokens. `SESSION_SECRET` keys the digests with HMAC-SHA-256 when configured. Sessions expire after seven days and logout revokes the supplied token. The auth handler bounds the number of concurrent password operations. Personal mode supports HTTP on loopback for local development. The LAN deployment explicitly sets `PERSONAL_ALLOW_INSECURE_HTTP=true` for its trusted LAN, where passwords and bearer tokens travel unencrypted. HTTPS deployments use an HTTPS public origin and Traefik's trusted forwarded scheme.
 
@@ -28,9 +28,13 @@ Every domain query scopes resources to the workspace resolved by middleware. Cli
 | `GET /api/v1/auth/me` | Return tier, client IP, network label, allowed apps, authentication status, mode, workspace and user. |
 | `PATCH /api/v1/auth/profile` | Set `display_name` (up to 80 characters). |
 | `POST /api/v1/auth/password` | Verify `current_password`, set `new_password` and revoke other sessions. |
+| `GET /api/v1/admin/settings` | Read policy, connection, rules, groups, sensor configuration and available locations. |
+| `POST /api/v1/admin/groups` | Supply `name`, `description` and `user_ids`. PUT or DELETE the group by ID to replace membership or remove it. |
+| `PUT /api/v1/admin/groups/{id}/permissions` | Replace group grants with `allowed_apps`. Use `/api/v1/admin/permissions/{id}` for direct user grants. |
+| `GET /api/v1/admin/health` | Read build, service health, storage and recent audit summaries. Redis is present only when configured. |
 | `GET /api/v1/admin/users` | Administrators can list profiles, roles, access state, active session counts and Cassetto usage. |
 | `POST /api/v1/admin/users` | Create a user and Personal workspace with `username`, `password`, optional `display_name` and `is_admin`. |
-| `PATCH /api/v1/admin/users/{id}` | Edit display name, role, `disabled` or reset another user's password. Disabling or resetting revokes all sessions. |
+| `PATCH /api/v1/admin/users/{id}` | Edit display name, role, `disabled` or reset another user's password. Set `revoke_sessions` to true to revoke all sessions. Disabling or resetting revokes all sessions. |
 | `DELETE /api/v1/admin/users/{id}` | Delete the user, personal records and local originals and thumbnails. Encrypted remote copies remain. |
 | `DELETE /api/v1/auth/session` | Revoke the session and clear its cookie. Returns 204. |
 | `GET /api/v1/workspace` | Return the selected workspace ID and kind, with owner details in Personal mode. |
@@ -58,11 +62,11 @@ Resource collections support GET and POST. Individual resources support GET, PUT
 
 ## Sensor hub
 
-`GET /api/v1/sensors/sources` requires Sensors access. Each source also has a visibility rule. Family sources allow members and Family LAN callers. Specific sources allow listed members. Administrators see every enabled source. Linking a source to Botany shares its reading under the same visibility rule with Botany users. The seeded bedroom sources are private and unlinked.
+Configure feeds under Sensors & Integrations. Unattached feeds remain available for administrator testing. Botany uses `GET /api/v1/botany/sensors`. Inventory uses `GET /api/v1/inventory/sensors` for the active workspace and `GET /api/v1/inventory/locations/{id}/sensors` for a location. Choose a shared location for cross-user access. Readings and history require the attached app grant and source visibility. Visibility admits administrators only, selected users and groups plus administrators, or Trusted LAN clients and authenticated members. Disabled feeds return no readings.
 
 `GET /api/v1/sensors/sources/{id}/history?range=24h` also supports `7d` and `30d`. Points have numeric `ts` (Unix seconds) and `value`. The pi-mix adapters use the typed state fields and sensor metrics offered by the editor. State snapshots are cached for 20 seconds and history for 60 seconds.
 
-For an HTTP JSON source, set `url`, a dotted numeric `field` such as `soil.moisture`, and optionally `timestamp_field` in Unix seconds. Without a timestamp the reading uses retrieval time. An optional `history_url` receives `start` and `end` Unix seconds and should return an array of points. Without that URL the source is live-only. HTTP requests reject redirects and pin a validated DNS address. Cluster egress permits LAN sensors on 192.168.10.0/24 at ports 80, 443 and 8080. Avoid putting secrets in URLs. The configuration is visible to administrators.
+For an HTTP JSON source, set `url`, a dotted numeric `field` such as `soil.moisture`, and optionally `timestamp_field` in Unix seconds. Without a timestamp the reading uses retrieval time. An optional `history_url` receives `start` and `end` Unix seconds and should return an array of points. Without that URL the source is live-only. HTTP requests reject redirects and pin a validated DNS address. Configure NetworkPolicy egress for sensor destinations. Avoid putting secrets in URLs. The configuration is visible to administrators.
 
 
 ## Inventory
@@ -78,11 +82,11 @@ Collections and items support the same CRUD methods and success codes as Botany.
 
 ## Cassetto
 
-The private phone vault lives at `#/cassetto`. Every route under `/api/v1/cassetto/` requires a Personal session. Shared items and the contents of explicitly shared albums are readable by **all signed-in accounts** in this installation, including newly registered accounts. Only owners can change or delete them. For media and ZIP downloads the ticket issuer sets a ten-minute, HttpOnly, same-site session cookie scoped to Cassetto. Native requests must pass session resolution, HMAC validation, expiry, workspace and current sharing checks.
+The private phone vault lives at `#/cassetto`. Every route under `/api/v1/cassetto/` requires a Personal session. Shared items and the contents of explicitly shared albums are readable by **signed-in accounts with Cassetto access** in this installation, including newly registered accounts. Only owners can change or delete them. For media and ZIP downloads the ticket issuer sets a ten-minute, HttpOnly, same-site session cookie scoped to Cassetto. Native requests must pass session resolution, HMAC validation, expiry, workspace and current sharing checks.
 
 Upload one multipart `file` per request to `items/upload`. Optional fields are `album_id` and RFC 3339 `taken_at`. A 201 means a local original and metadata have been saved. A 200 with `duplicate` means that workspace already holds the digest. A phone offload can leave a single server copy until cloud verification. Keep important originals until the cloud copy is confirmed. The gallery uses JPEG previews up to 360 pixels for JPEG, PNG, GIF and WebP input up to 50 megapixels. Other formats retain their originals and use a type indicator. Deleting a vault item removes the index and local files. Existing encrypted remote objects remain on the provider.
 
-The single replica uses a 40 GiB local-path volume on vaio-server. Keep `CASSETTO_PVC_BYTES` aligned with the claim if resizing. Uploads stop at 85% usage. The 28 GiB hot-cache target applies only when verified originals can be evicted. A backlog can therefore exceed the target. The worker retries staged and failed transfers once per minute within the configured window and cancels scheduled transfers at the end. Explicit reads, connection tests and manual sync can use LTE outside that window.
+The single replica uses a 40 GiB local-path volume. Keep `CASSETTO_PVC_BYTES` aligned with the claim if resizing. Uploads stop at 85% usage. The 28 GiB hot-cache target applies only when verified originals can be evicted. A backlog can therefore exceed the target. The worker retries staged and failed transfers once per minute within the configured window and cancels scheduled transfers at the end. Explicit reads, connection tests and manual sync can use LTE outside that window.
 
 ### LabOps contract
 
@@ -127,15 +131,13 @@ For a local server, provision an empty `home_keep` database owned by the `home_k
 | `HOME_KEEP_ADMIN_USER`, `HOME_KEEP_ADMIN_PASS` | Optional bootstrap credentials. Startup grants the named account admin rights without resetting an existing password. |
 | `PUBLIC_REGISTRATION_ENABLED` | Defaults to false. Enables public registration only when Personal mode is also enabled. |
 | `REDIS_ADDR`, `REDIS_USER`, `REDIS_PASSWORD` | Cache disabled, `home-keep`, unset password |
-| `IOT_API_URL` | `http://api-server:8080` |
+| `IOT_API_URL` | Set to the pi-mix service origin. |
 | `ALERT_HOSTS` | Empty list |
 | `CASSETTO_DATA_DIR`, `CASSETTO_PVC_BYTES` | Writable directory `/data/cassetto`, 42949672960 |
 | `CASSETTO_OPS_HOSTS`, `CASSETTO_OPS_TOKEN` | Empty by default, disabling ops access |
 
 ## Cluster deployment
 
-The manifests target `vaio-server` and run the Go binary as UID and GID 65532 under restricted Pod Security. CI builds and publishes the AMD64 and ARM64 image to GHCR and updates the deployment to the source commit tag. The vault supplies `Secret/home-keep-secrets` in the Argo CD destination namespace `dimora`. PostgreSQL runs at `postgres.database.svc.cluster.local:5432`. NetworkPolicy admits Traefik, Signal Bot and LabOps on TCP 8080 and allows CoreDNS, PostgreSQL, Redis the pi-mix API and public HTTPS as egress peers. `ALERT_HOSTS` allows pollers to use the in-cluster service hostname for `/api/alerts`.
-
-The standard Traefik Ingress matches `dimora.pi` and `home-keep.pi` on the `web` entrypoint. Resolve both hostnames to `192.168.10.189` on LAN clients. For HTTPS, terminate TLS at Traefik using a certificate valid for both hosts, set `PUBLIC_ORIGIN=https://dimora.pi` and `PUBLIC_ORIGIN_ALIASES=https://home-keep.pi`, and remove the HTTP opt-in. The existing LabOps CA is name-constrained to `labops.pi`.
+CI publishes AMD64 and ARM64 images to GHCR and updates the deployment tag. Sync the resulting manifest revision with pruning disabled. Verify the image, readiness and migration ledger. Configure ingress DNS and TLS for `PUBLIC_ORIGIN` and any `PUBLIC_ORIGIN_ALIASES`. Remove the insecure HTTP opt-in when enabling HTTPS. Align proxy prefixes, NetworkPolicy, persistent volume placement and service endpoints with the deployment.
 
 The Dockerfile builds the React and TypeScript SPA and embeds it in the Go binary. The server revalidates the HTML shell and serves content-hashed assets with immutable cache headers. Chores publishes overdue recurring Home tasks through the Signal Bot polling contract. Vitals requires a Personal session.

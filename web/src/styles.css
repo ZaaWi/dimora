@@ -1060,10 +1060,6 @@ textarea.input {
   background: #fae5ea;
   color: #9e2c50;
 }
-.tile.sensors .brand-mark {
-  background: #e7e3fa;
-  color: #5a4899;
-}
 .tile small {
   display: block;
   margin-top: 5px;
@@ -1139,5 +1135,44 @@ textarea.input {
   }
   .card {
     overflow-wrap: break-word;
+  }
+}
+.tile .brand-mark {
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+}
+.tile .count {
+  font-weight: 600;
+  margin-top: 10px;
+}
+.telemetry .pill {
+  white-space: normal;
+}
+.controls td,
+.controls th {
+  overflow-wrap: break-word;
+}
+.controls td .small {
+  max-width: 10rem;
+  margin: 4px auto 0;
+}
+@media (max-width: 540px) {
+  nav.choices .btn {
+    -webkit-flex: 1 1 42%;
+    flex: 1 1 42%;
+    min-height: 54px;
+    white-space: normal;
+    font-size: 0.85rem;
+    padding: 6px;
+  }
+  .controls th:first-child {
+    position: -webkit-sticky;
+    position: sticky;
+    left: 0;
+    background: white;
+    background: var(--surface);
+    white-space: normal;
+    min-width: 92px;
+    max-width: 135px;
   }
 }

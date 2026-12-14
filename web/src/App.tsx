@@ -6,7 +6,7 @@ import { ApiError, onUnauthorized, request, scopesFor, identify } from './api';
 import type { Identity, Mode } from './api';
 import { AppContext, Modal, errorMessage } from './ui';
 import type { AppState } from './ui';
-import Sensors from './modules/Sensors';
+
 import Botany from './modules/Botany';
 import Inventory from './modules/Inventory';
 import Chores from './modules/Chores';
@@ -15,7 +15,6 @@ import Vitals from './modules/Vitals';
 import QuickSearch from './QuickSearch';
 
 const ROUTES = [
-  { id: 'sensors', label: 'Sensors', icon: '◉' },
   { id: 'botany', label: 'Botany', icon: '❀' },
   { id: 'inventory', label: 'Inventory', icon: '▦' },
   { id: 'chores', label: 'Chores', icon: '✓' },
@@ -25,7 +24,7 @@ const ROUTES = [
 ];
 
 const MODES: { id: Mode; label: string }[] = [
-  { id: 'home', label: 'Home' },
+  { id: 'home', label: 'Shared' },
   { id: 'personal', label: 'Personal' },
   { id: 'all', label: 'All' },
 ];
@@ -59,10 +58,12 @@ export default function App() {
   const toastId = useRef(0);
 
   const [failed, setFailed] = useState(false);
+  const [denied, setDenied] = useState(false);
   const generation = useRef(0);
   const refreshIdentity = useCallback(() => {
     const seq = ++generation.current;
     setFailed(false);
+    setDenied(false);
     request<Identity>('GET', '/api/v1/auth/me', 'home').then(
       (me) => {
         if (seq !== generation.current) return;
@@ -83,7 +84,8 @@ export default function App() {
             },
             () => setFailed(true),
           );
-        } else setFailed(true);
+        } else if (err instanceof ApiError && err.status === 403) setDenied(true);
+        else setFailed(true);
       },
     );
   }, []);
@@ -113,7 +115,7 @@ export default function App() {
     [refreshIdentity],
   );
   const allowed = identity?.allowed_apps || [];
-  const guest = !identity || identity.tier === 'unknown_guest';
+  const guest = !identity || (!identity.authenticated && !allowed.length);
   const route =
     allowed.includes(requested) || (requested === 'account' && identity?.authenticated)
       ? requested
@@ -145,7 +147,9 @@ export default function App() {
 
   const toast = useCallback((message: string, kind: 'ok' | 'error' = 'ok') => {
     const id = ++toastId.current;
-    setToasts((list) => list.concat({ id, message, kind, visible: false }));
+    setToasts((list) =>
+      list.filter((t) => t.message !== message).concat({ id, message, kind, visible: false }),
+    );
     window.setTimeout(
       () => setToasts((list) => list.map((t) => (t.id === id ? { ...t, visible: true } : t))),
       20,
@@ -193,7 +197,9 @@ export default function App() {
   if (!identity)
     return (
       <main className="entry">
-        {failed ? (
+        {denied ? (
+          <p role="alert">Network access denied.</p>
+        ) : failed ? (
           <button className="btn" onClick={refreshIdentity}>
             Connection failed · Retry
           </button>
@@ -243,9 +249,7 @@ export default function App() {
         <p>Administrator access required.</p>
       );
       break;
-    case 'sensors':
-      view = <Sensors />;
-      break;
+
     case 'botany':
       view = <Botany key="botany" />;
       break;
@@ -299,9 +303,9 @@ export default function App() {
             </>
           ) : (
             <>
-              <span className="pill" title="Shared household workspace on the home network">
+              <span className="pill" title="Network access">
                 <span className="dot" />
-                Home
+                {identity.tier === 'family_lan' ? 'Trusted LAN' : 'Guest'}
               </span>
               <button className="btn sm" type="button" onClick={() => setSignInOpen(true)}>
                 Sign In
@@ -312,7 +316,7 @@ export default function App() {
       </header>
 
       <div className="shell">
-        <main className="main" key={user?.id || 'family'}>
+        <main className="main" key={user?.id || identity.tier}>
           {view}
         </main>
       </div>
@@ -451,42 +455,36 @@ function SignIn(props: { inline?: boolean; open: boolean; onClose: () => void; o
   );
 }
 
-const groups = [
-  { name: 'Shared Household', keys: ['botany', 'inventory', 'chores'] },
-  { name: 'Personal & Private', keys: ['cassetto', 'vitals', 'sensors'] },
-  { name: 'Administration', keys: ['admin'] },
-];
+const tiles: Record<string, [string, string]> = {
+  botany: ['Plant care and readings', 'M5 19C1 6 13 5 21 3c0 12-5 19-16 16ZM3 21l12-12'],
+  inventory: ['Locations, items and stock levels', 'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M8 4l9 5'],
+  chores: ['Tasks and grocery lists', 'M3 6l2 2 4-5M3 16l2 2 4-5M12 6h9M12 16h9'],
+  cassetto: ['Files, albums and sharing', 'M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10H2ZM2 11h20'],
+  vitals: ['Check-ins and workouts', 'M2 12h5l3-8 4 16 3-8h5'],
+  admin: ['Users, network rules and services', 'M3 6h4m4 0h10M3 18h10m4 0h4M7 4h4v4H7zM13 16h4v4h-4z'],
+};
 const summaries: Record<string, [string, string, string?]> = {
-  botany: ['botany/plants?limit=100', 'plants'],
-  inventory: ['inventory/items?limit=100', 'items'],
-  chores: ['chores/tasks?limit=100', 'tasks'],
+  botany: ['botany/count', 'plants', 'count'],
+  inventory: ['inventory/count', 'items', 'count'],
+  chores: ['chores/count', 'tasks', 'count'],
   cassetto: ['cassetto/summary', 'files', 'total_items'],
   vitals: ['vitals/summary?days=7', 'check-ins this week', 'checkins_count'],
-  sensors: ['sensors/sources', 'sensors'],
+
   admin: ['admin/users', 'accounts'],
 };
 function Launcher({ identity }: { identity: Identity }) {
   return (
     <div className="launcher">
-      <p className="muted">
-        {identity.authenticated
-          ? 'Signed in as ' + (identity.user?.display_name || identity.user?.username)
-          : identity.network_label}
-      </p>
-      <h1>My portal</h1>
-      {groups.map((g) => {
-        const keys = g.keys.filter((k) => identity.allowed_apps.includes(k));
-        return keys.length ? (
-          <section key={g.name}>
-            <h2>{g.name}</h2>
-            <div className="cards">
-              {keys.map((k) => (
-                <Tile key={k} appKey={k} />
-              ))}
-            </div>
-          </section>
-        ) : null;
-      })}
+      <div className="page-head">
+        <h1>Portal</h1>
+        <div className="spacer" />
+        <span className="muted">{identity.network_label}</span>
+      </div>
+      <div className="cards">
+        {ROUTES.filter((r) => identity.allowed_apps.includes(r.id)).map((r) => (
+          <Tile key={r.id} appKey={r.id} />
+        ))}
+      </div>
       {!identity.allowed_apps.length && <p>No apps have been assigned yet.</p>}
     </div>
   );
@@ -506,7 +504,7 @@ function Tile({ appKey }: { appKey: string }) {
         (data) => {
           if (!live) return;
           const count = Array.isArray(data) ? data.length : data[key!];
-          setBadge(count + (!key && count === 100 ? '+' : '') + ' ' + label);
+          setBadge(count + ' ' + (count === 1 ? label.replace(/s( |$)/, '$1') : label));
         },
         () => {
           if (live) setBadge('Unavailable');
@@ -521,12 +519,26 @@ function Tile({ appKey }: { appKey: string }) {
   }, [appKey]);
   return (
     <a className={'card tile ' + appKey} href={'#/' + appKey}>
-      <span className="brand-mark">{route.icon}</span>
+      <span className="brand-mark">
+        <svg
+          aria-hidden="true"
+          width="28"
+          height="28"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d={tiles[appKey][1]} />
+        </svg>
+      </span>
       <span className="grow">
         <strong>{route.label}</strong>
-        <small className="muted">{badge}</small>
+        <small className="muted">{tiles[appKey][0]}</small>
+        <small className="count">{badge}</small>
       </span>
-      ›
     </a>
   );
 }

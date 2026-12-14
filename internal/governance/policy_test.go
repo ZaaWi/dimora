@@ -27,3 +27,21 @@ func TestNetworks(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestTierOverrides(t *testing.T) {
+	prefix := netip.MustParsePrefix("192.0.2.0/24")
+	p := Policy{Guest: "login_only", GuestApps: []string{"botany", "vitals", "admin"}, Family: []string{"inventory", "cassetto"}, Rules: []Rule{{Prefix: &prefix, Tier: "family_lan"}}}
+	for ip, want := range map[string][]string{"192.0.2.1": {"inventory"}, "203.0.113.1": {"botany"}, "10.42.0.12": {}} {
+		if d := p.Evaluate(netip.MustParseAddr(ip), "", false, false); d.Blocked || !slices.Equal(d.Allowed, want) {
+			t.Fatal(d)
+		}
+	}
+	p.Guest = "deny_all"
+	ip := netip.MustParseAddr("203.0.113.1")
+	if d := p.Evaluate(ip, "", false, false); !d.Blocked || len(d.Allowed) != 0 {
+		t.Fatal(d)
+	}
+	if d := p.Evaluate(ip, "id", true, true); d.Blocked || len(d.Allowed) != 6 {
+		t.Fatal(d)
+	}
+}

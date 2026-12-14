@@ -1,3 +1,4 @@
+import { SensorCards } from './Sensors';
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { request } from '../api';
@@ -18,6 +19,7 @@ function lowStock(item: Item): boolean {
 
 export default function Inventory() {
   const app = useApp();
+  const [selected, select] = useState('');
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [onlyLow, setOnlyLow] = useState(false);
@@ -29,11 +31,14 @@ export default function Inventory() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  const itemsPath =
-    '/api/v1/inventory/items?limit=100' + (debounced ? '&q=' + encodeURIComponent(debounced) : '') + (onlyLow ? '&low_stock=true' : '');
-  const items = useScopedList<Item>(itemsPath, app.scopes);
   const locations = useScopedList<Location>('/api/v1/inventory/locations?limit=100', app.scopes);
-
+  const location = locations.rows.find((l) => l.id === selected && app.scopes.includes(l.__scope));
+  const itemsPath =
+    '/api/v1/inventory/items?limit=100' +
+    (location ? '&location_id=' + location.id : '') +
+    (debounced ? '&q=' + encodeURIComponent(debounced) : '') +
+    (onlyLow ? '&low_stock=true' : '');
+  const items = useScopedList<Item>(itemsPath, location ? [location.__scope] : app.scopes);
   const names = useMemo(() => {
     const byId: { [key: string]: S<Location> } = {};
     locations.rows.forEach((l) => {
@@ -89,62 +94,89 @@ export default function Inventory() {
         </button>
       </div>
 
-      <div className="card">
-        <div className="row wrap">
-          <input
-            className="input grow"
-            style={{ minWidth: 200 }}
-            type="search"
-            placeholder="Search items…"
-            aria-label="Search items"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <button className={'btn sm' + (onlyLow ? ' primary' : '')} type="button" onClick={() => setOnlyLow(!onlyLow)}>
-            Low stock{lowCount ? ' (' + lowCount + ')' : ''}
-          </button>
-        </div>
-        <ErrorBox message={items.error || locations.error} onRetry={() => { items.reload(); locations.reload(); }} />
-        {items.loading && items.rows.length === 0 ? <Loading what="items" /> : null}
-        {!items.loading && !items.error && locations.rows.length === 0 ? (
-          <p className="empty">Start by adding a room, then shelves, containers and items.</p>
-        ) : null}
-        {!items.loading && !items.error && locations.rows.length > 0 && items.rows.length === 0 ? <p className="empty">No items match.</p> : null}
-        <div className="list" style={{ marginTop: 8 }}>
-          {items.rows.map((item) => (
-            <div className="list-item item-enter" key={item.__scope + item.id}>
-              <div className="grow">
-                <div className="strong ellipsis">{item.name}</div>
-                <div className="small muted ellipsis">{names(item.__scope, item.location_id)}</div>
-                {item.tags.length ? (
-                  <div className="row wrap" style={{ marginTop: 4 }}>
-                    {item.tags.map((tag) => (
-                      <span className="badge" key={tag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-              <ScopeBadge scope={item.__scope} show={showScope} />
-              {lowStock(item) ? <span className="badge warn">Low</span> : null}
-              <div className="qty">
-                <button className="btn sm icon-only" type="button" aria-label={'Remove one ' + item.name} disabled={item.quantity <= 0} onClick={() => adjust(item, -1)}>
-                  −1
-                </button>
-                <span className="n">{item.quantity}</span>
-                <button className="btn sm icon-only" type="button" aria-label={'Add one ' + item.name} onClick={() => adjust(item, 1)}>
-                  +1
-                </button>
-              </div>
-              <button className="btn sm ghost danger" type="button" aria-label={'Delete ' + item.name} onClick={() => remove(item)}>
-                ✕
-              </button>
-            </div>
+      <div className="stack section">
+        <select className="input" aria-label="Location" value={location?.id || ''} onChange={(e) => select(e.target.value)}>
+          <option value="">All locations</option>
+          {locations.rows.map((l) => (
+            <option key={l.id} value={l.id}>
+              {names(l.__scope, l.id)}
+              {showScope ? (l.__scope === 'home' ? ' · Shared' : ' · Personal') : ''}
+            </option>
           ))}
+        </select>
+        {location ? (
+          <SensorCards key={location.id} scope={location.__scope} url={'/api/v1/inventory/locations/' + location.id + '/sensors'} />
+        ) : (
+          app.scopes.map((scope) => <SensorCards key={scope} scope={scope} overview url="/api/v1/inventory/sensors" />)
+        )}
+        <div className="card">
+          <div className="row wrap">
+            <input
+              className="input grow"
+              style={{ minWidth: 200 }}
+              type="search"
+              placeholder="Search items…"
+              aria-label="Search items"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button className={'btn sm' + (onlyLow ? ' primary' : '')} type="button" onClick={() => setOnlyLow(!onlyLow)}>
+              Low stock{lowCount ? ' (' + lowCount + ')' : ''}
+            </button>
+          </div>
+          <ErrorBox
+            message={items.error || locations.error}
+            onRetry={() => {
+              items.reload();
+              locations.reload();
+            }}
+          />
+          {items.loading && items.rows.length === 0 ? <Loading what="items" /> : null}
+          {!items.loading && !items.error && locations.rows.length === 0 ? (
+            <p className="empty">Start by adding a room, then shelves, containers and items.</p>
+          ) : null}
+          {!items.loading && !items.error && locations.rows.length > 0 && items.rows.length === 0 ? <p className="empty">No items match.</p> : null}
+          <div className="list" style={{ marginTop: 8 }}>
+            {items.rows.map((item) => (
+              <div className="list-item item-enter" key={item.__scope + item.id}>
+                <div className="grow">
+                  <div className="strong ellipsis">{item.name}</div>
+                  <div className="small muted ellipsis">{names(item.__scope, item.location_id)}</div>
+                  {item.tags.length ? (
+                    <div className="row wrap" style={{ marginTop: 4 }}>
+                      {item.tags.map((tag) => (
+                        <span className="badge" key={tag}>
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                <ScopeBadge scope={item.__scope} show={showScope} />
+                {lowStock(item) ? <span className="badge warn">Low</span> : null}
+                <div className="qty">
+                  <button
+                    className="btn sm icon-only"
+                    type="button"
+                    aria-label={'Remove one ' + item.name}
+                    disabled={item.quantity <= 0}
+                    onClick={() => adjust(item, -1)}
+                  >
+                    −1
+                  </button>
+                  <span className="n">{item.quantity}</span>
+                  <button className="btn sm icon-only" type="button" aria-label={'Add one ' + item.name} onClick={() => adjust(item, 1)}>
+                    +1
+                  </button>
+                </div>
+                <button className="btn sm ghost danger" type="button" aria-label={'Delete ' + item.name} onClick={() => remove(item)}>
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
-
       <ItemForm
         open={addingItem}
         locations={locations.rows}
@@ -196,7 +228,10 @@ function ItemForm(props: { open: boolean; locations: S<Location>[]; path: PathFn
       name,
       location_id: location,
       quantity: parseInt(quantity, 10) || 0,
-      tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
+      tags: tags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
     };
     if (threshold !== '') body.low_stock_threshold = parseInt(threshold, 10);
     request('POST', '/api/v1/inventory/items', scope, body).then(
@@ -236,11 +271,23 @@ function ItemForm(props: { open: boolean; locations: S<Location>[]; path: PathFn
         <div className="form-row">
           <div className="field">
             <label htmlFor="iq">Quantity</label>
-            <input id="iq" className="input" inputMode="numeric" value={quantity} onChange={(e) => setQuantity(e.target.value.replace(/[^0-9]/g, ''))} />
+            <input
+              id="iq"
+              className="input"
+              inputMode="numeric"
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value.replace(/[^0-9]/g, ''))}
+            />
           </div>
           <div className="field">
             <label htmlFor="it">Low-stock at or below</label>
-            <input id="it" className="input" inputMode="numeric" value={threshold} onChange={(e) => setThreshold(e.target.value.replace(/[^0-9]/g, ''))} />
+            <input
+              id="it"
+              className="input"
+              inputMode="numeric"
+              value={threshold}
+              onChange={(e) => setThreshold(e.target.value.replace(/[^0-9]/g, ''))}
+            />
           </div>
         </div>
         <div className="field">
@@ -327,7 +374,9 @@ function LocationForm(props: { open: boolean; locations: S<Location>[]; path: Pa
               ))}
             </select>
             {parents.length === 0 ? (
-              <div className="small muted">A {kind} goes inside a {PARENT_KINDS[kind].join(' or ')}; add one first.</div>
+              <div className="small muted">
+                A {kind} goes inside a {PARENT_KINDS[kind].join(' or ')}; add one first.
+              </div>
             ) : null}
           </div>
         ) : null}
