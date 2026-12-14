@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"home-keep/internal/admin"
 	"home-keep/internal/auth"
@@ -89,6 +90,98 @@ func TestPortalAccounts(t *testing.T) {
 		}
 		return c.Value
 	}
+	t.Run("session metadata and scoped revocation", func(t *testing.T) {
+		other := signIn()
+		req := httptest.NewRequest("POST", "http://home-keep.pi"+login, strings.NewReader(operator))
+		req.RemoteAddr = "192.168.10.112:1234"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", "203.0.113.10")
+		req.Header.Set("User-Agent", strings.Repeat("é", 300))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("login returned %d", rec.Code)
+		}
+		token := rec.Result().Cookies()[0].Value
+		var members []struct {
+			ID       string
+			Sessions []struct {
+				ID      string    `json:"session_id"`
+				IP      string    `json:"client_ip"`
+				Agent   string    `json:"user_agent"`
+				Created time.Time `json:"created_at"`
+				Seen    time.Time `json:"last_seen_at"`
+				Current bool      `json:"is_current"`
+			}
+		}
+		data := call("GET", users, owner.Token, "", 200).Body
+		if strings.Contains(data.String(), token) || strings.Contains(rec.Body.String(), token) {
+			t.Fatal("credential in response")
+		}
+		if err := json.Unmarshal(data.Bytes(), &members); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		var seen time.Time
+		current := 0
+		for _, m := range members {
+			for _, s := range m.Sessions {
+				if s.Current {
+					current++
+					if m.ID != owner.Workspace.UserID {
+						t.Fatal("wrong current session")
+					}
+				}
+				if m.ID == created.ID && s.IP == "192.168.10.112" {
+					if s.Agent != strings.Repeat("é", 256) || s.Created.IsZero() || s.Seen.IsZero() {
+						t.Fatal("incorrect login metadata")
+					}
+					id, seen = s.ID, s.Seen
+				}
+			}
+		}
+		if current != 1 || id == "" {
+			t.Fatal("missing current or target session")
+		}
+		resolve := func(ip string) time.Time {
+			t.Helper()
+			r := httptest.NewRequest("GET", "http://home-keep.pi"+me, nil)
+			r.RemoteAddr = ip + ":1234"
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			if w.Code != 200 || strings.Contains(w.Body.String(), id) {
+				t.Fatal("unexpected identity response")
+			}
+			var updated time.Time
+			if err := pool.QueryRow(ctx, "SELECT last_seen_at FROM sessions WHERE id=$1 AND client_ip=$2", id, ip).Scan(&updated); err != nil {
+				t.Fatal(err)
+			}
+			return updated
+		}
+		if !resolve("192.168.10.112").Equal(seen) {
+			t.Fatal("unnecessary activity update")
+		}
+		if _, err := pool.Exec(ctx, "UPDATE sessions SET last_seen_at=now()-interval '3 minutes' WHERE id=$1", id); err != nil {
+			t.Fatal(err)
+		}
+		updated := resolve("192.168.10.112")
+		if !updated.After(seen) || !resolve("192.168.10.113").After(updated) {
+			t.Fatal("missing activity update")
+		}
+		suffix := "/sessions/" + id
+		call("DELETE", path+suffix, other, "", 403)
+		call("DELETE", self+suffix, owner.Token, "", 404)
+		call("DELETE", path+suffix, owner.Token, "", 204)
+		call("DELETE", path+suffix, owner.Token, "", 404)
+		call("GET", me, token, "", 401)
+		call("GET", me, other, "", 200)
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM admin_audit_log WHERE action='user.revoke_session' AND detail='Revoked session from 192.168.10.113 for @operator'").Scan(&count); err != nil || count != 1 {
+			t.Fatal("incorrect revocation audit", err)
+		}
+		call("DELETE", "/api/v1/auth/session", other, "", 204)
+	})
 	a, b := signIn(), signIn()
 	call("GET", users, a, "", 403)
 	const base = "/api/v1/admin/"

@@ -32,7 +32,8 @@ Every domain query scopes resources to the workspace resolved by middleware. Cli
 | `POST /api/v1/admin/groups` | Supply `name`, `description` and `user_ids`. PUT or DELETE the group by ID to replace membership or remove it. |
 | `PUT /api/v1/admin/groups/{id}/permissions` | Replace group grants with `allowed_apps`. Use `/api/v1/admin/permissions/{id}` for direct user grants. |
 | `GET /api/v1/admin/health` | Read build, service health, storage and recent audit summaries. Redis is present only when configured. |
-| `GET /api/v1/admin/users` | Administrators can list profiles, roles, access state, active session counts and Cassetto usage. |
+| `GET /api/v1/admin/users` | Administrators can list profiles, roles, access state, active sessions and Cassetto usage. Each session includes a public UUID, client IP, user agent (up to 256 characters), timestamps and a current-session flag. Activity updates after two minutes or when the IP changes. |
+| `DELETE /api/v1/admin/users/{id}/sessions/{sessionId}` | Revoke one active session by its public `session_id` and record the action in the audit log. Returns 204 or 404 if the session is absent, expired or belongs to another user. |
 | `POST /api/v1/admin/users` | Create a user and Personal workspace with `username`, `password`, optional `display_name` and `is_admin`. |
 | `PATCH /api/v1/admin/users/{id}` | Edit display name, role, `disabled` or reset another user's password. Set `revoke_sessions` to true to revoke all sessions. Disabling or resetting revokes all sessions. |
 | `DELETE /api/v1/admin/users/{id}` | Delete the user, personal records and local originals and thumbnails. Encrypted remote copies remain. |

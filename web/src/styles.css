@@ -940,6 +940,27 @@ textarea.input {
 .member .pill {
   margin-left: 8px;
 }
+.member-sessions h3 {
+  margin: 18px 0 8px;
+  font-size: 1rem;
+}
+.member-session {
+  padding: 12px;
+  margin-bottom: 8px;
+  background: var(--surface-2);
+  border-radius: 8px;
+  line-height: 1.6;
+}
+.member-session code.pill {
+  display: inline-block;
+  max-width: 100%;
+  word-break: break-all;
+  margin: 6px 0;
+  padding: 2px 8px;
+}
+.member-session .btn {
+  margin-top: 8px;
+}
 .member-usage {
   background: var(--surface-2);
   margin: 16px 0;

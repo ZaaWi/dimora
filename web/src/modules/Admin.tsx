@@ -4,17 +4,89 @@ import { request, fileSize } from '../api';
 import type { Identity } from '../api';
 import { View, Modal, useApp, errorMessage } from '../ui';
 
+type ActiveSession = {
+  session_id: string;
+  client_ip: string;
+  user_agent: string;
+  created_at: string | null;
+  last_seen_at: string;
+  is_current: boolean;
+};
+
 type Member = NonNullable<Identity['user']> & {
   allowed_apps: string[];
   disabled: boolean;
   created_at: string;
   last_login_at: string | null;
   active_sessions: number;
+  sessions: ActiveSession[];
   item_count: number;
   total_bytes: number;
   local_bytes: number;
 };
 const path = '/api/v1/admin/users';
+
+function deviceLabel(agent: string) {
+  const browsers: [RegExp, string][] = [
+    [/Edg(e|A|iOS)?\//, 'Edge'],
+    [/OPR\//, 'Opera'],
+    [/SamsungBrowser\//, 'Samsung Internet'],
+    [/Firefox\/|FxiOS\//, 'Firefox'],
+    [/Chrome\/|CriOS\//, 'Chrome'],
+    [/Safari\//, 'Safari'],
+  ];
+  const systems: [RegExp, string][] = [
+    [/iPhone|iPad|iPod|Macintosh.*Mobile/, 'iOS'],
+    [/Android/, 'Android'],
+    [/Windows/, 'Windows'],
+    [/CrOS/, 'ChromeOS'],
+    [/Mac OS X|Macintosh/, 'macOS'],
+    [/Linux/, 'Linux'],
+  ];
+  const browser = browsers.find(([pattern]) => pattern.test(agent));
+  const system = systems.find(([pattern]) => pattern.test(agent));
+  return [browser?.[1], system?.[1]].filter(Boolean).join(' · ') || 'Unknown device';
+}
+
+function Sessions({ member, save }: { member: Member; save: Save }) {
+  async function revoke(session?: ActiveSession) {
+    const target = session ? (session.is_current ? 'the current session' : 'this session') : 'all sessions';
+    if (!window.confirm('Revoke ' + target + ' for @' + member.username + '?')) return;
+    const endpoint = 'users/' + member.id;
+    try {
+      if (session) await save('DELETE', endpoint + '/sessions/' + session.session_id);
+      else await save('PATCH', endpoint, { revoke_sessions: true });
+      if (session ? session.is_current : member.sessions.some((s) => s.is_current)) {
+        window.location.reload();
+      }
+    } catch {
+      // The admin view displays request errors.
+    }
+  }
+
+  return (
+    <div className="member-sessions">
+      <h3>Active sessions</h3>
+      {member.sessions.map((s) => (
+        <div className="member-session small" key={s.session_id}>
+          <strong>{deviceLabel(s.user_agent)}</strong>
+          {s.is_current && <span className="pill">Current</span>}
+          <div>
+            <code className="pill">{s.client_ip || 'Unknown IP'}</code>
+          </div>
+          <div>Created {s.created_at ? new Date(s.created_at).toLocaleString() : 'Unknown'}</div>
+          <div>Last active {new Date(s.last_seen_at).toLocaleString()}</div>
+          <button className="btn sm" onClick={() => revoke(s)}>
+            Revoke
+          </button>
+        </div>
+      ))}
+      <button className="btn sm ghost" onClick={() => revoke()}>
+        Sign out all sessions
+      </button>
+    </div>
+  );
+}
 
 function Accounts({
   current,
@@ -69,22 +141,7 @@ function Accounts({
                 Manage
               </button>
             )}
-            {m.active_sessions > 0 && (
-              <button
-                className="btn sm ghost"
-                onClick={() => {
-                  if (window.confirm('Revoke all sessions for @' + m.username + '?'))
-                    save('PATCH', 'users/' + m.id, { revoke_sessions: true }).then(
-                      () => {
-                        if (m.id === current) window.location.reload();
-                      },
-                      () => {},
-                    );
-                }}
-              >
-                Revoke sessions
-              </button>
-            )}
+            {m.active_sessions > 0 && <Sessions member={m} save={save} />}
           </section>
         ))}
       </div>

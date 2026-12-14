@@ -6,10 +6,32 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"home-keep/internal/governance"
 	"home-keep/internal/httpx"
 )
+
+type sessionClientKey struct{}
+type sessionClient struct {
+	ip, agent string
+}
+
+func userAgent(value string) string {
+	var agent strings.Builder
+	count := 0
+	for _, ch := range value {
+		if ch == 0 {
+			ch = utf8.RuneError
+		}
+		agent.WriteRune(ch)
+		count++
+		if count == 256 {
+			break
+		}
+	}
+	return agent.String()
+}
 
 type sessionStore interface {
 	Profile(context.Context, string, string) error
@@ -77,7 +99,8 @@ var usernamePattern = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
 
 func (h *Handler) credentials(action func(context.Context, string, string) (Session, error), status int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if caller(r.Context(), Workspace{}).Blocked {
+		c := caller(r.Context(), Workspace{})
+		if c.Blocked {
 			httpx.Error(w, 403, "network access denied")
 			return
 		}
@@ -106,7 +129,8 @@ func (h *Handler) credentials(action func(context.Context, string, string) (Sess
 			return
 		}
 
-		session, err := action(r.Context(), input.Username, input.Password)
+		ctx := context.WithValue(r.Context(), sessionClientKey{}, sessionClient{c.ClientIP, userAgent(r.UserAgent())})
+		session, err := action(ctx, input.Username, input.Password)
 		if errors.Is(err, errCredentials) {
 			unauthorized(w)
 			return

@@ -21,6 +21,7 @@ const (
 )
 
 type Workspace struct {
+	SessionID   string `json:"-"`
 	DisplayName string `json:"-"`
 	IsAdmin     bool   `json:"-"`
 	ID          string `json:"id"`

@@ -137,9 +137,10 @@ func (s *Store) issue(ctx context.Context, tx pgx.Tx, ws Workspace) (Session, er
 	}
 	hash := s.sessionHash(sha256.Sum256(random[:]))
 	session := Session{Token: base64.RawURLEncoding.EncodeToString(random[:]), Workspace: ws}
-	err := tx.QueryRow(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at)
-		VALUES ($1, $2, now() + $3::integer * interval '1 second') RETURNING expires_at`,
-		hash, ws.UserID, int32(sessionTTL/time.Second)).Scan(&session.ExpiresAt)
+	client, _ := ctx.Value(sessionClientKey{}).(sessionClient)
+	err := tx.QueryRow(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at, client_ip, user_agent)
+		VALUES ($1, $2, now() + $3::integer * interval '1 second', $4, $5) RETURNING expires_at`,
+		hash, ws.UserID, int32(sessionTTL/time.Second), client.ip, client.agent).Scan(&session.ExpiresAt)
 	return session, err
 }
 
@@ -154,10 +155,26 @@ func (s *Store) sessionHash(hash [32]byte) []byte {
 
 func (s *Store) Resolve(ctx context.Context, hash [32]byte) (Workspace, error) {
 	ws := Workspace{Kind: Personal}
-	// Accept existing SHA-256 session digests until those sessions expire.
-	err := s.pool.QueryRow(ctx, `SELECT w.id, u.id, u.username,u.display_name,u.is_admin FROM sessions s
-		JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id
-		WHERE s.token_hash IN ($1, $2) AND NOT u.disabled AND s.expires_at > now()`, s.sessionHash(hash), hash[:]).Scan(&ws.ID, &ws.UserID, &ws.Username, &ws.DisplayName, &ws.IsAdmin)
+	n, _ := ctx.Value(networkKey{}).(network)
+	ip := ""
+	if n.ip.IsValid() {
+		ip = n.ip.String()
+	}
+	// Accept legacy SHA-256 digests until expiry. Keep activity writes conditional
+	// in the same statement so polling needs only one database round trip.
+	err := s.pool.QueryRow(ctx, `WITH active AS (
+        SELECT s.id, w.id AS workspace_id, u.id AS user_id, u.username, u.display_name, u.is_admin
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id
+        WHERE s.token_hash IN ($1, $2) AND NOT u.disabled AND s.expires_at > now()
+    ), touched AS (
+        UPDATE sessions s SET last_seen_at = now(), client_ip = $3
+        FROM active a WHERE s.id = a.id
+          AND (s.client_ip <> $3 OR s.last_seen_at < now() - interval '2 minutes')
+    )
+    SELECT id, workspace_id, user_id, username, display_name, is_admin FROM active`,
+		s.sessionHash(hash), hash[:], ip).Scan(
+		&ws.SessionID, &ws.ID, &ws.UserID, &ws.Username, &ws.DisplayName, &ws.IsAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Workspace{}, errCredentials
 	}

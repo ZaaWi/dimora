@@ -34,29 +34,44 @@ func (h *Handler) Routes() http.Handler {
 	m.HandleFunc("POST "+users, h.create)
 	m.HandleFunc("PATCH "+users+"/{id}", h.change)
 	m.HandleFunc("DELETE "+users+"/{id}", h.change)
+	m.HandleFunc("DELETE "+users+"/{id}/sessions/{sessionId}", h.revokeSession)
 	h.controls(m)
 	return m
 }
 
+type activeSession struct {
+	ID        string     `json:"session_id"`
+	ClientIP  string     `json:"client_ip"`
+	UserAgent string     `json:"user_agent"`
+	Created   *time.Time `json:"created_at"`
+	LastSeen  time.Time  `json:"last_seen_at"`
+	Expires   time.Time  `json:"expires_at"`
+	Current   bool       `json:"is_current"`
+}
+
 type user struct {
 	auth.Principal
-	Apps     []string   `json:"allowed_apps"`
-	Disabled bool       `json:"disabled"`
-	Created  time.Time  `json:"created_at"`
-	Login    *time.Time `json:"last_login_at"`
-	Sessions int64      `json:"active_sessions"`
-	Count    int64      `json:"item_count"`
-	Total    int64      `json:"total_bytes"`
-	Local    int64      `json:"local_bytes"`
+	Apps         []string        `json:"allowed_apps"`
+	Disabled     bool            `json:"disabled"`
+	Created      time.Time       `json:"created_at"`
+	Login        *time.Time      `json:"last_login_at"`
+	Sessions     []activeSession `json:"sessions"`
+	SessionCount int             `json:"active_sessions"`
+	Count        int64           `json:"item_count"`
+	Total        int64           `json:"total_bytes"`
+	Local        int64           `json:"local_bytes"`
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `SELECT ARRAY(SELECT app_key FROM user_app_permissions WHERE user_id=u.id AND allowed),u.id,u.username,u.display_name,u.is_admin,u.disabled,u.created_at,u.last_login_at,
- (SELECT count(*) FROM sessions WHERE user_id=u.id AND expires_at>now()),
+ (SELECT coalesce(json_agg(json_build_object(
+ 'session_id',s.id,'client_ip',s.client_ip,'user_agent',s.user_agent,'created_at',s.created_at,
+ 'last_seen_at',s.last_seen_at,'expires_at',s.expires_at,'is_current',s.id=$1::uuid)
+ ORDER BY s.last_seen_at DESC,s.id),'[]') FROM sessions s WHERE s.user_id=u.id AND s.expires_at>now()),
  count(i.id),coalesce(sum(i.size_bytes),0)::bigint,
  coalesce(sum(i.size_bytes) FILTER (WHERE i.local_rel_path<>''),0)::bigint
  FROM users u LEFT JOIN workspaces w ON w.owner_id=u.id
- LEFT JOIN cassetto_items i ON i.workspace_id=w.id GROUP BY u.id ORDER BY u.username`)
+ LEFT JOIN cassetto_items i ON i.workspace_id=w.id GROUP BY u.id ORDER BY u.username`, auth.FromContext(r.Context()).SessionID)
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
@@ -69,6 +84,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			httpx.StoreError(w, r, err)
 			return
 		}
+		u.SessionCount = len(u.Sessions)
 		out = append(out, u)
 	}
 	if err := rows.Err(); err != nil {
@@ -259,4 +275,32 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (h *Handler) revokeSession(w http.ResponseWriter, r *http.Request) {
+	userID, ok := httpx.PathID(w, r, "id")
+	if !ok {
+		return
+	}
+	sessionID, ok := httpx.PathID(w, r, "sessionId")
+	if !ok {
+		return
+	}
+	var summary string
+	err := h.mutate(r, "user.revoke_session", &summary, func(tx pgx.Tx) error {
+		var ip, username string
+		err := tx.QueryRow(r.Context(), `DELETE FROM sessions s USING users u
+ WHERE s.user_id=u.id AND u.id=$1 AND s.id=$2 AND s.expires_at>now()
+ RETURNING s.client_ip,u.username`, userID, sessionID).Scan(&ip, &username)
+		if err != nil {
+			return err
+		}
+		summary = "Revoked session"
+		if ip != "" {
+			summary += " from " + ip
+		}
+		summary += " for @" + username
+		return nil
+	})
+	httpx.Deleted(w, r, err)
 }
