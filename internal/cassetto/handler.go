@@ -45,8 +45,12 @@ func (h *Handler) Register(api *http.ServeMux, accounts *auth.Handler) {
 	m := http.NewServeMux()
 	m.HandleFunc("GET "+base+"summary", h.summary)
 	m.HandleFunc("POST "+base+"items/upload", h.upload)
+	m.HandleFunc("POST "+base+"upload", h.upload)
+	m.HandleFunc("POST "+base+"items/batch-tags", h.batchTags)
+	m.HandleFunc("GET "+base+"items", h.items)
+	m.HandleFunc("GET "+base+"albums", h.list)
 	for _, name := range []string{"items", "albums"} {
-		m.HandleFunc("GET "+base+name, h.list)
+
 		for _, method := range []string{"PATCH", "DELETE"} {
 			m.HandleFunc(method+" "+base+name+"/{id}", h.change)
 		}
@@ -73,24 +77,7 @@ func (h *Handler) Register(api *http.ServeMux, accounts *auth.Handler) {
 	h.registerOps(api)
 }
 
-func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {
-	var total, size, cloud, hot, queued int64
-	var connected, enabled bool
-	err := h.db.QueryRow(r.Context(), `SELECT count(*),coalesce(sum(size_bytes),0)::bigint,
- coalesce(sum(size_bytes) FILTER(WHERE sync_state IN ('synced','cloud_only')),0),
- coalesce(sum(size_bytes) FILTER(WHERE local_rel_path<>''),0),
- count(*) FILTER(WHERE sync_state NOT IN ('synced','cloud_only')),
- (SELECT cloud_connected FROM cassetto_ops_config),(SELECT sync_enabled FROM cassetto_ops_config)
- FROM cassetto_items WHERE workspace_id=$1`, ws(r)).Scan(&total, &size, &cloud, &hot, &queued, &connected, &enabled)
-	if err != nil {
-		httpx.StoreError(w, r, err)
-		return
-	}
-	httpx.JSON(w, 200, map[string]any{"total_items": total, "total_bytes": size, "safe_to_delete": total, "cloud_bytes": cloud, "hot_bytes": hot, "queued": queued, "cloud_connected": connected, "sync_enabled": enabled})
-}
-
-const fields = `id::text,album_id::text,original_filename,mime_type,media_kind,size_bytes,taken_at,sync_state,shared_with_home,created_at,thumb_rel_path<>'' AS has_thumb`
-const visible = `(workspace_id=$1 OR shared_with_home OR EXISTS (SELECT 1 FROM cassetto_albums a WHERE a.id=cassetto_items.album_id AND a.shared_with_home))`
+const fields = `id::text,album_id::text,original_filename,mime_type,media_kind,size_bytes,taken_at,sync_state,shared_with_home,created_at,thumb_rel_path<>'' AS has_thumb,local_rel_path<>'' AS on_server,note,tags`
 const albumFields = `id::text,name,description,shared_with_home,created_at`
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
@@ -98,23 +85,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	if scope := q.Get("scope"); scope != "" && scope != "mine" && scope != "shared" {
-		httpx.Error(w, 400, "invalid scope")
-		return
-	}
-	shared := q.Get("scope") == "shared"
-	args := []any{ws(r), shared, q.Get("q"), page.Limit, page.Offset}
-	query := `SELECT ` + albumFields + ` FROM cassetto_albums WHERE
- ((NOT $2 AND workspace_id=$1) OR ($2 AND shared_with_home)) AND name ILIKE '%'||$3||'%'`
-	if strings.HasSuffix(r.URL.Path, "/items") {
-		args = append(args, q.Get("album_id"), q.Get("media_kind"), q.Get("sync_state"), q.Get("id"))
-		query = `SELECT ` + fields + ` FROM cassetto_items WHERE
- ((NOT $2 AND workspace_id=$1) OR ($2 AND (shared_with_home OR EXISTS (SELECT 1 FROM cassetto_albums a WHERE a.id=cassetto_items.album_id AND a.shared_with_home))))
- AND original_filename ILIKE '%'||$3||'%' AND ($6='' OR album_id::text=$6)
- AND ($7='' OR media_kind=$7) AND ($8='' OR sync_state=$8) AND ($9='' OR id::text=$9)`
-	}
-	rows, err := h.db.Query(r.Context(), query+" ORDER BY created_at DESC,id LIMIT $4 OFFSET $5", args...)
+	rows, err := h.db.Query(r.Context(), "SELECT "+albumFields+" FROM cassetto_albums WHERE workspace_id=$1 AND name ILIKE '%'||$2||'%' ORDER BY created_at DESC,id LIMIT $3 OFFSET $4", ws(r), r.URL.Query().Get("q"), page.Limit, page.Offset)
 	if err != nil {
 		httpx.StoreError(w, r, err)
 		return
@@ -128,10 +99,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 type edit struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
-	Album       *string `json:"album_id"`
-	Share       *bool   `json:"shared_with_home"`
+	Note        *string   `json:"note"`
+	Tags        *[]string `json:"tags"`
+	Name        *string   `json:"name"`
+	Description *string   `json:"description"`
+	Album       *string   `json:"album_id"`
+	Share       *bool     `json:"shared_with_home"`
 }
 
 func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
@@ -166,9 +139,21 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid name or album")
 		return
 	}
+	var tags []string
+	if in.Tags != nil {
+		tags = *in.Tags
+	}
+	normalized, valid := normalize(tags, in.Note)
+	if !valid || album && (in.Note != nil || in.Tags != nil) {
+		httpx.Error(w, 400, "invalid note or tags")
+		return
+	}
+	if in.Tags != nil {
+		in.Tags = &normalized
+	}
 	status := 200
-	query := `UPDATE cassetto_items SET album_id=CASE WHEN $3::text IS NULL THEN album_id ELSE nullif($3,'')::uuid END,shared_with_home=coalesce($4,shared_with_home),updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING ` + fields
-	args := []any{ws(r), id, in.Album, in.Share}
+	query := `UPDATE cassetto_items SET album_id=CASE WHEN $3::text IS NULL THEN album_id ELSE nullif($3,'')::uuid END,shared_with_home=coalesce($4,shared_with_home),note=coalesce($5,note),tags=coalesce($6,tags),updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING ` + fields
+	args := []any{ws(r), id, in.Album, in.Share, in.Note, in.Tags}
 	if album {
 		query = `UPDATE cassetto_albums SET name=coalesce($3,name),description=coalesce($4,description),shared_with_home=coalesce($5,shared_with_home),updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING ` + albumFields
 		args = []any{ws(r), id, in.Name, in.Description, in.Share}

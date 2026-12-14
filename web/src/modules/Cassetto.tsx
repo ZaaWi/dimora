@@ -1,29 +1,41 @@
 import { useEffect, useRef, useState } from 'react';
 import { currentUserID, fileSize, request } from '../api';
-import { LockIcon, View, errorMessage, useApp } from '../ui';
+import { LockIcon, Modal, View, errorMessage, useApp } from '../ui';
 import './cassetto.css';
 
 const root = '/api/v1/cassetto/';
-const tabs = ['All', 'Photos', 'Videos', 'Documents', 'Albums', 'Shared'];
+const tabs = ['All', 'Photos', 'Videos', 'Documents', 'Albums'];
 const kinds = ['', 'photo', 'video', 'document'];
 interface Item {
   id: string;
   original_filename: string;
   media_kind: string;
+  mime_type: string;
   sync_state: string;
+  tags: string[];
+  note: string;
+  on_server: boolean;
   has_thumb: boolean;
-  shared_with_home: boolean;
+
   size_bytes: number;
 }
 interface Album {
   id: string;
   name: string;
-  shared_with_home: boolean;
 }
 interface Summary {
   total_items: number;
   total_bytes: number;
-  queued: number;
+  queued_items: number;
+  queued_bytes: number;
+  local_items: number;
+  local_bytes: number;
+  cloud_items: number;
+  cloud_bytes: number;
+  server_disk_free_bytes: number;
+  server_disk_total_bytes: number;
+  hot_cache_cap_bytes: number;
+  tags: { tag: string; count: number }[];
   cloud_connected: boolean;
   sync_enabled: boolean;
 }
@@ -32,10 +44,10 @@ interface Link {
 }
 const api = <T,>(path: string, method = 'GET', body?: unknown) =>
   request<T>(method, root + path, 'personal', body);
-function upload(file: File, userID: string, progress: (percent: number) => void) {
+function upload(file: File, tags: string, note: string, userID: string, progress: (percent: number) => void) {
   return new Promise<boolean>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', root + 'items/upload', true);
+    xhr.open('POST', root + 'upload', true);
     xhr.setRequestHeader('X-User-ID', userID);
     xhr.setRequestHeader('X-Workspace', 'personal');
     xhr.upload.onprogress = (e) => {
@@ -55,11 +67,16 @@ function upload(file: File, userID: string, progress: (percent: number) => void)
     };
     xhr.onerror = xhr.onabort = () => reject(new Error('Upload interrupted'));
     const data = new FormData();
+    data.append('tags', splitTags(tags).join(','));
+    data.append('note', note);
     data.append('file', file);
     xhr.send(data);
   });
 }
 function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: boolean) => void }) {
+  const [extra, expand] = useState(false);
+  const [tags, setTags] = useState('');
+  const [note, setNote] = useState('');
   const [batch, setBatch] = useState({ count: 0, done: 0, duplicate: 0, name: '', percent: 0, error: '' });
   const busy = batch.done < batch.count && !batch.error;
   const mounted = useRef(true);
@@ -84,7 +101,12 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
       const state = { name, count: files.length, done: i, duplicate, percent: 0, error: '' };
       setBatch(state);
       try {
-        if (await upload(files[i], userID, (percent) => setBatch({ ...state, percent }))) duplicate++;
+        if (
+          await upload(files[i], extra ? tags : '', extra ? note : '', userID, (percent) =>
+            setBatch({ ...state, percent }),
+          )
+        )
+          duplicate++;
         setBatch({ ...state, duplicate, done: i + 1, percent: 100 });
       } catch (e) {
         setBatch({ ...state, error: errorMessage(e) });
@@ -99,6 +121,14 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
       <div className="page-head">
         <h1>Cassetto</h1>
         <div className="spacer" />
+        <button
+          className="btn ghost sm"
+          aria-expanded={extra}
+          disabled={!!busy}
+          onClick={() => expand(!extra)}
+        >
+          Add tags or note to upload
+        </button>
         <label className="btn primary cas-picker">
           {busy ? 'Saving…' : 'Upload Files'}
           <input
@@ -115,6 +145,27 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
           />
         </label>
       </div>
+      {extra && (
+        <div className="cas-row">
+          <input
+            className="input"
+            disabled={!!busy}
+            aria-label="Upload tags"
+            placeholder="Tags, comma-separated"
+            value={tags}
+            onChange={(e) => setTags(e.target.value)}
+          />
+          <input
+            className="input"
+            disabled={!!busy}
+            aria-label="Upload note"
+            placeholder="Upload note"
+            maxLength={1000}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </div>
+      )}
       <div
         className="cas-drop"
         onDragOver={(e) => e.preventDefault()}
@@ -178,6 +229,147 @@ function Thumb({ item }: { item: Item }) {
     </span>
   );
 }
+
+type Page = { items: Item[]; total: number; total_pages: number; page: number };
+function splitTags(value: string) {
+  return value
+    .toLowerCase()
+    .split(/[,\s]+/)
+    .filter(Boolean);
+}
+function location(item: Item) {
+  if (item.sync_state === 'synced' || item.sync_state === 'cloud_only')
+    return item.on_server ? 'Cloud + Server' : 'Cloud only';
+  if (!item.on_server) return 'Unavailable';
+  if (item.sync_state === 'staged') return 'Queued on server';
+  return item.sync_state === 'error' ? 'Server · Sync failed' : 'Server · Syncing';
+}
+const deletion = 'Delete selected originals from server? Encrypted cloud copies are retained.';
+function TextPreview({ url }: { url: string }) {
+  const [text, setText] = useState('');
+  useEffect(() => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.setRequestHeader('Range', 'bytes=0-65535');
+    xhr.onload = () => {
+      if (xhr.status === 200 || xhr.status === 206) setText(xhr.responseText);
+    };
+    xhr.send();
+    return () => xhr.abort();
+  }, [url]);
+  return text ? <pre>{text}</pre> : null;
+}
+function Inspector({
+  item,
+  url,
+  close,
+  refresh,
+}: {
+  item: Item;
+  url: string;
+  close: () => void;
+  refresh: () => void;
+}) {
+  const [tags, setTags] = useState(item.tags);
+  const [draft, type] = useState('');
+  const [note, setNote] = useState(item.note);
+  const [busy, lock] = useState(false);
+  const [error, fail] = useState('');
+  function merge() {
+    return Array.from(new Set(tags.concat(splitTags(draft))));
+  }
+  function add() {
+    setTags(merge());
+    type('');
+  }
+  async function submit(remove = false) {
+    if (remove && !window.confirm(deletion)) return;
+    lock(true);
+    try {
+      await api(
+        'items/' + item.id,
+        remove ? 'DELETE' : 'PATCH',
+        remove ? undefined : { tags: merge(), note },
+      );
+      refresh();
+      close();
+    } catch (e) {
+      fail(errorMessage(e));
+      lock(false);
+    }
+  }
+  return (
+    <Modal
+      open
+      wide
+      title={item.original_filename}
+      onClose={() => {
+        if (!busy) close();
+      }}
+    >
+      <div className="cas-inspector">
+        {item.media_kind === 'photo' ? (
+          <img src={url} alt={item.original_filename} />
+        ) : item.media_kind === 'video' ? (
+          <video src={url} playsInline controls />
+        ) : item.mime_type.startsWith('text/') ? (
+          <TextPreview url={url} />
+        ) : null}
+        <div className="cas-row">
+          <strong>{location(item)}</strong>
+          <span>{fileSize(item.size_bytes)}</span>
+          <a className="btn sm" href={url} download={item.original_filename}>
+            Download
+          </a>
+        </div>
+        <label>
+          Notes
+          <textarea
+            className="input"
+            rows={3}
+            maxLength={1000}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </label>
+        <strong>Tags</strong>
+        <div className="cas-row">
+          {tags.map((t) => (
+            <button className="btn sm" key={t} onClick={() => setTags(tags.filter((v) => v !== t))}>
+              {t} ×
+            </button>
+          ))}
+          <input
+            className="input"
+            aria-label="Tags"
+            placeholder="Add tags"
+            value={draft}
+            onChange={(e) => type(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ',') {
+                e.preventDefault();
+                add();
+              }
+            }}
+          />
+          <button className="btn sm" disabled={!draft.trim()} onClick={add}>
+            Add
+          </button>
+        </div>
+        <small>Up to 20 tags · 1–32 letters (a–z), digits, hyphens or underscores</small>
+        {error && <p role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button className="btn danger" disabled={busy} onClick={() => submit(true)}>
+            Delete
+          </button>
+          <button className="btn primary" disabled={busy} onClick={() => submit()}>
+            Save
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
 function Gallery() {
   const app = useApp();
   const [summary, setSummary] = useState<Summary>();
@@ -186,7 +378,12 @@ function Gallery() {
   const [album, setAlbum] = useState('');
   const [tab, setTab] = useState('All');
   const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(1);
+  const [total, count] = useState(0);
+  const [pages, setPages] = useState(1);
+  const [storage, setStorage] = useState('all');
+  const [tag, setTag] = useState('');
+  const [batchTags, setBatchTags] = useState('');
   const [selected, select] = useState<string[]>([]);
   const [version, reload] = useState(0);
   const [preview, show] = useState<{ item: Item; url: string }>();
@@ -195,40 +392,62 @@ function Gallery() {
   const [receipt, clearReceipt] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
-  const shared = tab === 'Shared';
+
   const refresh = () => reload((n) => n + 1);
   const reset = () => {
     select([]);
     setZip('');
-    setPage(0);
+    setPage(1);
+    setBatchTags('');
   };
   const report = (e: unknown) => app.toast(errorMessage(e), 'error');
   useEffect(() => {
     let live = true;
+    Promise.all([api<Summary>('summary'), api<Album[]>('albums?limit=100')]).then(
+      ([stats, groups]) => {
+        if (live) {
+          setSummary(stats);
+          setAlbums(groups);
+          setTag((current) => (stats.tags.some((t) => t.tag === current) ? current : ''));
+        }
+      },
+      (e) => {
+        if (live) report(e);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [version]);
+  useEffect(() => {
+    let live = true;
     const timer = window.setTimeout(() => {
-      Promise.all([
-        api<Summary>('summary'),
-        api<Album[]>('albums?limit=100'),
-        api<Item[]>(
-          'items?limit=36&offset=' +
-            page * 36 +
-            '&scope=' +
-            (shared ? 'shared' : 'mine') +
-            '&media_kind=' +
-            (kinds[tabs.indexOf(tab)] || '') +
-            '&album_id=' +
-            album +
-            '&q=' +
-            encodeURIComponent(query),
-        ),
-      ]).then(
-        ([stats, groups, list]) => {
-          if (live) {
-            setError('');
-            setSummary(stats);
-            setAlbums(groups);
-            setItems(list);
+      api<Page>(
+        'items?page=' +
+          page +
+          '&storage=' +
+          storage +
+          '&kind=' +
+          (kinds[tabs.indexOf(tab)] || 'all') +
+          '&album_id=' +
+          album +
+          '&tag=' +
+          encodeURIComponent(tag) +
+          '&q=' +
+          encodeURIComponent(query),
+      ).then(
+        (list) => {
+          if (!live) return;
+          const last = Math.max(list.total_pages, 1);
+          if (page > last) {
+            setPage(last);
+            return;
           }
+          setError('');
+          setItems(list.items);
+          select((ids) => ids.filter((id) => list.items.some((item) => item.id === id)));
+          count(list.total);
+          setPages(last);
         },
         (e) => {
           if (live) setError(errorMessage(e));
@@ -239,15 +458,7 @@ function Gallery() {
       live = false;
       window.clearTimeout(timer);
     };
-  }, [tab, query, version, page, album, shared]);
-  useEffect(() => {
-    if (!preview) return;
-    const close = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') show(undefined);
-    };
-    document.addEventListener('keydown', close);
-    return () => document.removeEventListener('keydown', close);
-  }, [preview]);
+  }, [tab, query, version, page, album, storage, tag]);
   useEffect(() => {
     const timer = window.setInterval(refresh, 30000);
     return () => window.clearInterval(timer);
@@ -259,7 +470,9 @@ function Gallery() {
         if (method === 'DELETE') clearReceipt((n) => n + 1);
         for (const id of selected) await api('items/' + id, method, body);
       } else await api(path, method, body);
-      reset();
+      select([]);
+      setZip('');
+      setBatchTags('');
     } catch (e) {
       report(e);
     } finally {
@@ -281,7 +494,7 @@ function Gallery() {
     const follow = () => {
       const match = /^#\/cassetto\?item=([a-f0-9-]{36})$/.exec(window.location.hash);
       if (!match) return;
-      api<Item[]>('items?id=' + match[1]).then((list) => {
+      api<Page>('items?id=' + match[1]).then(({ items: list }) => {
         if (!live || window.location.hash !== match[0]) return;
         window.history.replaceState(null, '', '#/cassetto');
         if (list.length) open(list[0]);
@@ -307,41 +520,97 @@ function Gallery() {
       />
       {summary && (
         <div className="cas-strip">
-          <strong>
-            {summary.total_items} {summary.total_items === 1 ? 'item' : 'items'}
-          </strong>
-          <span>· {fileSize(summary.total_bytes)}</span>
-          {!!summary.total_items && (
-            <span>
-              ·{' '}
-              {!summary.cloud_connected
-                ? 'Saved on server'
-                : !summary.queued
-                  ? 'Backed up'
-                  : !summary.sync_enabled
-                    ? 'Cloud backup paused'
-                    : summary.queued + ' waiting for backup'}
-            </span>
+          <div>
+            <strong>Cloud Vault</strong>
+            {summary.cloud_items} items · {fileSize(summary.cloud_bytes)}
+            {(!summary.cloud_connected || !summary.sync_enabled) && (
+              <span className="pill">{!summary.cloud_connected ? 'Disconnected' : 'Paused'}</span>
+            )}
+          </div>
+          <div>
+            <strong>Server Storage</strong>
+            {summary.local_items} items · {fileSize(summary.local_bytes)}
+            <small>
+              {fileSize(summary.server_disk_free_bytes)} free on server ·{' '}
+              {fileSize(summary.hot_cache_cap_bytes)} cache cap
+            </small>
+          </div>
+          {!!summary.queued_items && (
+            <div>
+              <strong>Pending Sync</strong>
+              {summary.queued_items} queued · {fileSize(summary.queued_bytes)}
+            </div>
           )}
         </div>
       )}
-      <div className="cas-row">
+      {!(tab === 'Albums' && !album) && (
+        <div className="cas-row cas-filters" role="group" aria-label="Storage">
+          {['All', 'On Cloud', 'On Server', 'Pending Sync'].map((label, i) => {
+            const key = ['all', 'cloud', 'server', 'queued'][i];
+            return (
+              <button
+                key={key}
+                className={'btn sm ' + (storage === key ? 'primary' : '')}
+                aria-pressed={storage === key}
+                onClick={() => {
+                  reset();
+                  setStorage(key);
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+          <select
+            className="input"
+            aria-label="Filter by tag"
+            value={tag}
+            onChange={(e) => {
+              reset();
+              setTag(e.target.value);
+            }}
+          >
+            <option value="">All tags</option>
+            {summary?.tags.map((t) => (
+              <option key={t.tag} value={t.tag}>
+                {t.tag} ({t.count})
+              </option>
+            ))}
+          </select>
+          <input
+            className="input"
+            type="search"
+            aria-label="Search files"
+            placeholder="Search filenames, notes and tags"
+            value={query}
+            onChange={(e) => {
+              reset();
+              setQuery(e.target.value);
+            }}
+          />
+        </div>
+      )}
+      <div className="cas-row cas-filters" role="group" aria-label="Media">
         {tabs.map((t) => (
           <button
             key={t}
-            className={'btn ' + (t === tab ? 'primary' : 'ghost')}
+            className={'btn sm ' + (t === tab ? 'primary' : 'ghost')}
             aria-pressed={t === tab}
             onClick={() => {
               reset();
               setTab(t);
-              setItems([]);
+
               setAlbum('');
-              setQuery('');
             }}
           >
             {t}
           </button>
         ))}
+        {(tab !== 'Albums' || album) && (
+          <small>
+            Page {page} of {pages} · {total} items
+          </small>
+        )}
       </div>
       {error && (
         <p role="alert">
@@ -363,46 +632,33 @@ function Gallery() {
           >
             Create album
           </button>
-          {albums.map((a) => (
-            <div key={a.id} className="cas-row">
-              <button
-                className="btn"
-                onClick={() => {
-                  reset();
-                  setAlbum(a.id);
-                }}
-              >
-                {a.name} ›
-              </button>
-              <button
-                className="btn ghost"
-                onClick={() => {
-                  if (
-                    a.shared_with_home ||
-                    window.confirm(
-                      'Share all current and future files in this album with users with Cassetto access?',
-                    )
-                  )
-                    void mutate('albums/' + a.id, 'PATCH', { shared_with_home: !a.shared_with_home });
-                }}
-              >
-                {a.shared_with_home ? 'Stop sharing album' : 'Share album'}
-              </button>
-              <button
-                className="btn danger"
-                onClick={() => {
-                  if (window.confirm('Remove this album? Your files will stay in Cassetto.'))
-                    void mutate('albums/' + a.id, 'DELETE');
-                }}
-              >
-                Remove album
-              </button>
-            </div>
-          ))}
+          <div className="cas-albums">
+            {albums.map((a) => (
+              <div key={a.id} className="cas-row">
+                <button
+                  className="btn"
+                  onClick={() => {
+                    reset();
+                    setAlbum(a.id);
+                  }}
+                >
+                  {a.name} ›
+                </button>
+                <button
+                  className="btn danger"
+                  onClick={() => {
+                    if (window.confirm('Remove this album? Your files will stay in Cassetto.'))
+                      void mutate('albums/' + a.id, 'DELETE');
+                  }}
+                >
+                  Remove album
+                </button>
+              </div>
+            ))}
+          </div>
         </section>
       ) : (
         <>
-          {shared && <h2>Shared with users</h2>}
           {viewing && (
             <div className="cas-row">
               <button
@@ -420,76 +676,55 @@ function Gallery() {
               </button>
             </div>
           )}
-          <input
-            className="input"
-            type="search"
-            aria-label="Search files"
-            placeholder="Search filenames"
-            value={query}
-            onChange={(e) => {
-              reset();
-              setQuery(e.target.value);
-            }}
-          />
           {!!selected.length && (
             <fieldset disabled={busy || uploading} className="cas-row cas-tools">
               <legend>{selected.length} selected</legend>
-              {!shared && (
-                <>
-                  <select
-                    className="input"
-                    aria-label="Move to Album"
-                    value=""
-                    onChange={(e) => {
-                      const group = albums.find((a) => a.id === e.target.value);
-                      if (
-                        !group?.shared_with_home ||
-                        window.confirm('This album is shared with all Cassetto users. Continue?')
-                      )
-                        void mutate('items', 'PATCH', { album_id: group?.id || '' });
-                    }}
-                  >
-                    <option disabled value="">
-                      Move to Album
-                    </option>
-                    <option value="-">No album</option>
-                    {albums.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                        {a.shared_with_home ? ' (shared)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      if (window.confirm('Share these files with users with Cassetto access?'))
-                        void mutate('items', 'PATCH', { shared_with_home: true });
-                    }}
-                  >
-                    Share with users
-                  </button>
-                  <button
-                    className="btn"
-                    onClick={() => void mutate('items', 'PATCH', { shared_with_home: false })}
-                  >
-                    Stop direct sharing
-                  </button>
-                  <button
-                    className="btn danger"
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          'Delete these files from Cassetto? Local originals will be removed. Existing encrypted cloud copies are retained.',
-                        )
-                      )
-                        void mutate('items', 'DELETE');
-                    }}
-                  >
-                    Delete
-                  </button>
-                </>
-              )}
+              <input
+                className="input"
+                aria-label="Batch tags"
+                placeholder="Tags, comma-separated"
+                value={batchTags}
+                onChange={(e) => setBatchTags(e.target.value)}
+              />
+              {['add', 'remove'].map((op) => (
+                <button
+                  key={op}
+                  className="btn sm"
+                  disabled={!batchTags.trim()}
+                  onClick={() =>
+                    mutate('items/batch-tags', 'POST', { item_ids: selected, [op]: splitTags(batchTags) })
+                  }
+                >
+                  {op === 'add' ? 'Add tags' : 'Remove tags'}
+                </button>
+              ))}
+              <select
+                className="input"
+                aria-label="Move to Album"
+                value=""
+                onChange={(e) => {
+                  const group = albums.find((a) => a.id === e.target.value);
+                  void mutate('items', 'PATCH', { album_id: group?.id || '' });
+                }}
+              >
+                <option disabled value="">
+                  Move to Album
+                </option>
+                <option value="-">No album</option>
+                {albums.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn danger"
+                onClick={() => {
+                  if (window.confirm(deletion)) void mutate('items', 'DELETE');
+                }}
+              >
+                Delete
+              </button>
               <button className="btn" onClick={() => download({ item_ids: selected })}>
                 Download ZIP
               </button>
@@ -515,8 +750,9 @@ function Gallery() {
                   >
                     <Thumb item={item} />
                   </button>
-                  <label>
+                  <div className="cas-name">
                     <input
+                      aria-label={'Select ' + item.original_filename}
                       type="checkbox"
                       checked={checked}
                       onChange={() => {
@@ -524,16 +760,18 @@ function Gallery() {
                         select(checked ? selected.filter((id) => id !== item.id) : selected.concat(item.id));
                       }}
                     />
-                    {item.original_filename}
-                  </label>
-                  <small>
-                    {item.sync_state === 'cloud_only'
-                      ? 'Cloud only'
-                      : item.sync_state === 'synced'
-                        ? 'Server + cloud'
-                        : 'On server'}
-                    {item.shared_with_home ? ' · Shared' : ''}
-                  </small>
+                    <button title={item.original_filename} onClick={() => open(item)}>
+                      {item.original_filename}
+                    </button>
+                  </div>
+                  <small className="pill">{location(item)}</small>
+                  <div className="cas-chips">
+                    {item.note && <span>Note</span>}
+                    {item.tags.slice(0, 2).map((t) => (
+                      <span key={t}>{t}</span>
+                    ))}
+                    {item.tags.length > 2 && <span>+{item.tags.length - 2}</span>}
+                  </div>
                 </article>
               );
             })}
@@ -541,51 +779,45 @@ function Gallery() {
           {!items.length && !error && (
             <p className="muted">{summary ? 'No files here yet.' : 'Loading files…'}</p>
           )}
-          <div className="cas-row">
-            {page > 0 && (
-              <button
-                className="btn"
-                onClick={() => {
-                  reset();
-                  setPage(page - 1);
-                }}
-              >
-                Previous
-              </button>
-            )}
-            {items.length === 36 && (
-              <button
-                className="btn"
-                onClick={() => {
-                  reset();
-                  setPage(page + 1);
-                }}
-              >
-                Next
-              </button>
-            )}
+          <div className="pager small">
+            <button
+              className="btn sm"
+              disabled={page <= 1}
+              onClick={() => {
+                reset();
+                setPage(page - 1);
+                window.scrollTo(0, 0);
+              }}
+            >
+              Previous
+            </button>
+            <span>
+              Page {page} of {pages} ({total} items)
+            </span>
+            <button
+              className="btn sm"
+              disabled={page >= pages}
+              onClick={() => {
+                reset();
+                setPage(page + 1);
+                window.scrollTo(0, 0);
+              }}
+            >
+              Next
+            </button>
           </div>
         </>
       )}
       {preview && (
-        <div
-          className="cas-preview"
-          role="dialog"
-          aria-modal="true"
-          aria-label={preview.item.original_filename}
-        >
-          <button className="btn" autoFocus onClick={() => show(undefined)}>
-            Close ×
-          </button>
-          {preview.item.media_kind === 'video' ? (
-            <video src={preview.url} controls playsInline />
-          ) : preview.item.media_kind === 'photo' ? (
-            <img src={preview.url} alt={preview.item.original_filename} />
-          ) : null}
-          <a href={preview.url} download={preview.item.original_filename}>
-            Download {preview.item.original_filename}
-          </a>
-        </div>
+        <Inspector
+          {...preview}
+          close={() => show(undefined)}
+          refresh={() => {
+            select([]);
+            setZip('');
+            refresh();
+          }}
+        />
       )}
     </>
   );
@@ -601,7 +833,7 @@ export default function Cassetto() {
         <section className="card lock-card">
           <LockIcon size={36} />
           <h2>Your private vault</h2>
-          <p>Sign in to save files and see shared files.</p>
+          <p>Sign in to access your files.</p>
           <button className="btn primary" onClick={app.openSignIn}>
             Sign in
           </button>

@@ -28,7 +28,7 @@ func (h *Handler) resources(r *http.Request, s selection) ([]resource, error) {
 	if s.Op != "zip" {
 		ids = []string{s.Target}
 	}
-	rows, err := h.db.Query(r.Context(), `SELECT id::text,original_filename,mime_type,local_rel_path,thumb_rel_path,cloud_remote_path,size_bytes FROM cassetto_items WHERE `+visible+` AND (id=ANY($2::text[]::uuid[]) OR album_id=nullif($3,'')::uuid) ORDER BY id`, ws(r), ids, s.Album)
+	rows, err := h.db.Query(r.Context(), `SELECT id::text,original_filename,mime_type,local_rel_path,thumb_rel_path,cloud_remote_path,size_bytes FROM cassetto_items WHERE workspace_id=$1 AND (id=ANY($2::text[]::uuid[]) OR album_id=nullif($3,'')::uuid) ORDER BY id`, ws(r), ids, s.Album)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func byteRange(raw string, size int64) (int64, int64, bool) {
 }
 
 func (h *Handler) touch(r *http.Request, id string) {
-	_, _ = h.db.Exec(r.Context(), "UPDATE cassetto_items SET last_accessed_at=now() WHERE id=$1", id)
+	_, _ = h.db.Exec(r.Context(), "UPDATE cassetto_items SET last_accessed_at=now() WHERE id=$1 AND workspace_id=$2", id, ws(r))
 }
 
 func (h *Handler) archive(w http.ResponseWriter, r *http.Request, files []resource) {

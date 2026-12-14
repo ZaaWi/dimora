@@ -194,3 +194,24 @@ func TestRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataLimits(t *testing.T) {
+	note := " " + strings.Repeat("界", 1000) + " "
+	tags, ok := normalize([]string{" ReceiptS ", "receipts", "a_2-"}, &note)
+	if !ok || strings.Join(tags, ",") != "receipts,a_2-" || len(note) != 3000 {
+		t.Fatal(tags, ok)
+	}
+	note += "x"
+	if _, ok := normalize(nil, &note); ok {
+		t.Fatal("long note accepted")
+	}
+	var many []string
+	for v := 'a'; v <= 'u'; v++ {
+		many = append(many, string(v))
+	}
+	for _, tags := range [][]string{many, {"a b"}, {""}, {strings.Repeat("a", 33)}, {"é"}} {
+		if _, ok := normalize(tags, nil); ok {
+			t.Fatal(tags)
+		}
+	}
+}

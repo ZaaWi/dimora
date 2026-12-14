@@ -932,14 +932,6 @@ textarea.input {
   text-overflow: ellipsis;
   display: block;
 }
-.member,
-.member h2 {
-  word-wrap: break-word;
-  min-width: 0;
-}
-.member .pill {
-  margin-left: 8px;
-}
 .member-sessions h3 {
   margin: 18px 0 8px;
   font-size: 1rem;
@@ -961,13 +953,6 @@ textarea.input {
 .member-session .btn {
   margin-top: 8px;
 }
-.member-usage {
-  background: var(--surface-2);
-  margin: 16px 0;
-  padding: 12px;
-  border-radius: 8px;
-}
-
 /* Keep controls legible on Safari 9, which predates custom properties. */
 @supports not (color: var(--text)) {
   .topbar,
@@ -1197,3 +1182,50 @@ textarea.input {
     max-width: 135px;
   }
 }
+
+.controls .user-search {
+  width: 13rem;
+  max-width: 100%;
+  margin: 4px 8px;
+}
+.controls .users th, .controls .users td {
+  padding: 7px 6px;
+  white-space: nowrap;
+}
+.users th strong {
+  display: block;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pager {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-flex-wrap: wrap;
+  flex-wrap: wrap;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: center;
+  justify-content: center;
+  margin-top: 10px;
+}
+.pager > * { margin: 4px; }
+.modal.wide {
+  max-height: 90vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.modal-head h2 { min-width: 0; word-wrap: break-word; }
+.member-detail { margin-top: 16px; }
+.member-detail .input { width: auto; max-width: 100%; }
+.group-list, .session-list, .access-matrix { max-height: 40vh; overflow: auto; }
+.member-session {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-flex-wrap: wrap;
+  flex-wrap: wrap;
+  -webkit-align-items: center;
+  align-items: center;
+  padding: 6px;
+}
+.member-session > * { margin: 2px 8px; }

@@ -120,12 +120,12 @@ export default function QuickSearch({
     if (!open || !can('cassetto') || !query.trim()) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      request<{ id: string; original_filename: string; media_kind: string }[]>(
+      request<{ items: { id: string; original_filename: string; media_kind: string }[] }>(
         'GET',
-        '/api/v1/cassetto/items?limit=10&q=' + encodeURIComponent(query.trim()),
+        '/api/v1/cassetto/items?page_size=10&q=' + encodeURIComponent(query.trim()),
         'personal',
       ).then(
-        (items) => {
+        ({items}) => {
           if (live)
             setFiles(
               items.map((file) => ({

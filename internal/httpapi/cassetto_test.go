@@ -32,7 +32,7 @@ import (
 	"home-keep/internal/vitals"
 )
 
-func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
+func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL is unset")
@@ -77,8 +77,10 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 		m := multipart.NewWriter(&b)
 		p, _ := m.CreateFormFile("file", "photo.txt")
 		io.WriteString(p, value)
+		m.WriteField("tags", " Trip,trip ")
+		m.WriteField("note", " Archive ")
 		m.Close()
-		r := httptest.NewRequest("POST", "http://home-keep.pi"+root+"items/upload", &b)
+		r := httptest.NewRequest("POST", "http://home-keep.pi"+root+"upload", &b)
 		r.Header.Set("Content-Type", m.FormDataContentType())
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
@@ -98,23 +100,60 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 	}
 	second := upload(alice, "xyz", 201)
 	call("GET", root+"summary", alice, "", 200)
-	call("GET", root+"items?media_kind=document", alice, "", 200)
+
+	var applied bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM schema_migrations WHERE version='migrations/009_cassetto_metadata.sql')").Scan(&applied); err != nil || !applied {
+		t.Fatal("metadata migration", err)
+	}
+	check := func(query string, total int, expected string) {
+		t.Helper()
+		var page struct {
+			Total int
+			Items []struct{ ID string }
+			Pages int `json:"total_pages"`
+			Size  int `json:"page_size"`
+		}
+		raw := call("GET", root+"items?"+query, alice, "", 200).Body.Bytes()
+		if json.Unmarshal(raw, &page) != nil || page.Total != total || page.Size < 1 || page.Size > 100 || page.Pages != (total+page.Size-1)/page.Size || expected != "" && (len(page.Items) != 1 || page.Items[0].ID != expected) {
+			t.Fatalf("%s: %s", query, raw)
+		}
+	}
+	check("storage=queued&kind=document&page_size=1&page=2", 2, first)
+	check("tag=TRIP&q=arCH&page_size=101", 2, "")
+	check("storage=cloud", 0, "")
+	check("storage=server&page=4", 2, "")
+	call("GET", root+"items?page=0", alice, "", 400)
+	call("PATCH", root+"items/"+first, bob, `{"note":"forbidden"}`, 404)
+	call("PATCH", root+"items/"+first, alice, `{"tags":["bad tag"]}`, 400)
+	call("PATCH", root+"items/"+first, alice, `{"note":" Invoice ","tags":[" Receipt ","RECEIPT"]}`, 200)
+	check("q=voiCE", 1, first)
+	check("q=CEIP", 1, first)
+	batch := `{"item_ids":["` + first + `","` + second + `"],"add":[" Bill "],"remove":["trip"]}`
+	call("POST", root+"items/batch-tags", alice, batch, 204)
+	check("tag=bill", 2, "")
+	check("tag=trip", 0, "")
+	call("POST", root+"items/batch-tags", alice, strings.Replace(strings.Replace(batch, second, "11111111-1111-4111-8111-111111111111", 1), "Bill", "rollback", 1), 404)
+	check("tag=rollback", 0, "")
+	if !strings.Contains(call("GET", root+"summary", alice, "", 200).Body.String(), `"count":2`) {
+		t.Fatal("tag counts")
+	}
+
 	var album struct{ ID string }
 	json.Unmarshal(call("POST", root+"albums", alice, `{"name":"Trip"}`, 201).Body.Bytes(), &album)
 	call("GET", root+"albums", alice, "", 200)
 	call("PATCH", root+"items/"+first, alice, `{"album_id":"`+album.ID+`"}`, 200)
+	check("album_id="+album.ID, 1, first)
 	call("DELETE", root+"albums/"+album.ID, alice, "", 204)
 	body := `{"op":"stream","target":"` + first + `"}`
 	call("POST", root+"tickets", bob, body, 404)
 	call("PATCH", root+"items/"+first, alice, `{"shared_with_home":true}`, 200)
-	if !strings.Contains(call("GET", root+"items?scope=shared", bob, "", 200).Body.String(), first) {
-		t.Fatal("missing shared item")
-	}
-	ticket := call("POST", root+"tickets", bob, body, 200)
+	call("GET", root+"items?scope=shared", bob, "", 400)
+	call("POST", root+"tickets", bob, body, 404)
+	ticket := call("POST", root+"tickets", alice, body, 200)
 	var link struct{ URL string }
 	json.Unmarshal(ticket.Body.Bytes(), &link)
 	call("GET", link.URL, "", "", 401)
-	call("GET", link.URL, alice, "", 403)
+	call("GET", link.URL, bob, "", 403)
 	r := httptest.NewRequest("GET", "http://home-keep.pi"+link.URL, nil)
 	r.AddCookie(ticket.Result().Cookies()[0])
 	r.Header.Set("Range", "bytes=1-2")
@@ -124,7 +163,7 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 		t.Fatalf("range %d", w.Code)
 	}
 	for _, allowed := range []bool{false, true} {
-		if _, err := pool.Exec(ctx, "UPDATE user_app_permissions SET allowed=$1 WHERE app_key='cassetto' AND user_id=(SELECT id FROM users WHERE username='bob')", allowed); err != nil {
+		if _, err := pool.Exec(ctx, "UPDATE user_app_permissions SET allowed=$1 WHERE app_key='cassetto' AND user_id=(SELECT id FROM users WHERE username='alice')", allowed); err != nil {
 			t.Fatal(err)
 		}
 		policy.Invalidate()
@@ -139,7 +178,7 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 		}
 	}
 	call("PATCH", root+"items/"+first, alice, `{"shared_with_home":false}`, 200)
-	call("GET", link.URL, bob, "", 404)
+	call("GET", link.URL, bob, "", 403)
 	json.Unmarshal(call("POST", root+"zip", alice, `{"item_ids":["`+first+`","`+second+`"]}`, 200).Body.Bytes(), &link)
 	data := call("GET", link.URL, alice, "", 200).Body.Bytes()
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -196,6 +235,15 @@ func TestPostgresCassettoDedupSharingAndLRU(t *testing.T) {
 		t.Fatal("newest evicted")
 	}
 
+	check("storage=cloud", 2, "")
+	check("storage=server", 1, second)
+	check("storage=queued", 0, "")
+	stats := call("GET", root+"summary", alice, "", 200).Body.String()
+	for _, part := range []string{`"cloud_bytes":6`, `"local_items":1`, `"queued_items":0`, `"server_disk_free_bytes":`, `"hot_cache_cap_bytes":6`} {
+		if !strings.Contains(stats, part) {
+			t.Fatal(stats)
+		}
+	}
 	var photo bytes.Buffer
 	if err := jpeg.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 720, 360)), nil); err != nil {
 		t.Fatal(err)

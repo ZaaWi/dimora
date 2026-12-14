@@ -2,7 +2,7 @@ import { formatReading, type Reading } from './Sensors';
 import { useState, useEffect } from 'react';
 import { request, fileSize } from '../api';
 import type { Identity } from '../api';
-import { View, Modal, useApp, errorMessage } from '../ui';
+import { Modal, useApp, errorMessage } from '../ui';
 
 type ActiveSession = {
   session_id: string;
@@ -59,29 +59,32 @@ function Sessions({ member, save }: { member: Member; save: Save }) {
       if (session ? session.is_current : member.sessions.some((s) => s.is_current)) {
         window.location.reload();
       }
-    } catch {
-      // The admin view displays request errors.
+    } catch (e) {
+      window.alert(errorMessage(e));
     }
   }
 
   return (
     <div className="member-sessions">
       <h3>Active sessions</h3>
-      {member.sessions.map((s) => (
-        <div className="member-session small" key={s.session_id}>
-          <strong>{deviceLabel(s.user_agent)}</strong>
-          {s.is_current && <span className="pill">Current</span>}
-          <div>
-            <code className="pill">{s.client_ip || 'Unknown IP'}</code>
+      {!member.sessions.length && <p>No active sessions</p>}
+      <div className="session-list">
+        {member.sessions.map((s) => (
+          <div className="member-session small" key={s.session_id}>
+            <strong>{deviceLabel(s.user_agent)}</strong>
+            {s.is_current && <span className="pill">Current</span>}
+            <div>
+              <code className="pill">{s.client_ip || 'Unknown IP'}</code>
+            </div>
+            <div>Created {s.created_at ? new Date(s.created_at).toLocaleString() : 'Unknown'}</div>
+            <div>Last active {new Date(s.last_seen_at).toLocaleString()}</div>
+            <button className="btn sm" onClick={() => revoke(s)}>
+              Revoke
+            </button>
           </div>
-          <div>Created {s.created_at ? new Date(s.created_at).toLocaleString() : 'Unknown'}</div>
-          <div>Last active {new Date(s.last_seen_at).toLocaleString()}</div>
-          <button className="btn sm" onClick={() => revoke(s)}>
-            Revoke
-          </button>
-        </div>
-      ))}
-      <button className="btn sm ghost" onClick={() => revoke()}>
+        ))}
+      </div>
+      <button disabled={!member.sessions.length} className="btn sm ghost" onClick={() => revoke()}>
         Sign out all sessions
       </button>
     </div>
@@ -93,60 +96,103 @@ function Accounts({
   members,
   refresh,
   save,
+  groups,
 }: {
   current: string;
   members: Member[];
   refresh: () => void;
   save: Save;
+  groups: Group[];
 }) {
-  const [edit, setEdit] = useState<Member | null>();
+  const [edit, setEdit] = useState<string | null>();
+  const [query, search] = useState('');
+  const [index, go] = useState(1);
+  const filtered = members.filter((m) =>
+    (m.username + ' ' + m.display_name).toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const pages = Math.max(1, Math.ceil(filtered.length / 10));
+  const page = Math.min(index, pages);
+  const active = members.find((m) => m.id === edit);
   return (
-    <View>
+    <section className="card">
       <div className="page-head">
-        <h1>Users</h1>
+        <h2>Users</h2>
         <div className="spacer" />
-        <button className="btn primary" onClick={() => setEdit(null)}>
+        <input
+          type="search"
+          className="input user-search"
+          aria-label="Search users"
+          placeholder="Search users"
+          value={query}
+          onChange={(e) => {
+            search(e.target.value);
+            go(1);
+          }}
+        />
+        <button className="btn primary sm" onClick={() => setEdit(null)}>
           Add user
         </button>
       </div>
-      <div className="cards">
-        {members?.map((m) => (
-          <section key={m.id} className="card member">
-            <div className="page-head">
-              <h2>{m.display_name || m.username}</h2>
-              <span className="pill">{m.disabled ? 'Disabled' : m.is_admin ? 'Admin' : 'Member'}</span>
-            </div>
-            <p className="muted small">
-              @{m.username} · Joined {new Date(m.created_at).toLocaleDateString()}
-            </p>
-            <p className="small">
-              {m.last_login_at
-                ? 'Last sign-in ' + new Date(m.last_login_at).toLocaleString()
-                : 'No sign-ins yet'}{' '}
-              · {m.active_sessions} active {m.active_sessions === 1 ? 'session' : 'sessions'}
-            </p>
-            <div className="member-usage">
-              <strong>Cassetto</strong>
-              <p>
-                {m.item_count} {m.item_count === 1 ? 'item' : 'items'} · {fileSize(m.total_bytes)} total ·{' '}
-                {fileSize(m.local_bytes)} local
-              </p>
-            </div>
-            {m.id === current ? (
-              <a className="btn" href="#/account">
-                My account
-              </a>
-            ) : (
-              <button className="btn" onClick={() => setEdit(m)}>
-                Manage
-              </button>
-            )}
-            {m.active_sessions > 0 && <Sessions member={m} save={save} />}
-          </section>
-        ))}
+      <div className="scroll">
+        <table className="users small">
+          <thead>
+            <tr>
+              {['User', 'Role', 'Status', 'Sessions', 'Cassetto Storage', 'Last Sign-In', 'Actions'].map(
+                (title) => (
+                  <th key={title}>{title}</th>
+                ),
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.slice((page - 1) * 10, page * 10).map((m) => (
+              <tr key={m.id}>
+                <th scope="row">
+                  <strong title={m.display_name}>{m.display_name || m.username}</strong>
+                  <div className="muted">@{m.username}</div>
+                </th>
+                <td>{m.is_admin ? 'Admin' : 'Member'}</td>
+                <td>
+                  <span className="pill">{m.disabled ? 'Disabled' : 'Active'}</span>
+                </td>
+                <td>{m.active_sessions}</td>
+                <td>
+                  {fileSize(m.total_bytes)} · {m.item_count} files
+                  <div className="muted">{fileSize(m.local_bytes)} local</div>
+                </td>
+                <td>{m.last_login_at ? new Date(m.last_login_at).toLocaleString() : 'Never'}</td>
+                <td>
+                  <button className="btn sm" onClick={() => setEdit(m.id)}>
+                    Manage
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      {edit !== undefined && <Editor member={edit} close={() => setEdit(undefined)} refresh={refresh} />}
-    </View>
+      <div className="pager small">
+        <button className="btn sm" disabled={page === 1} onClick={() => go(page - 1)}>
+          Previous
+        </button>
+        <span>
+          Page {page} of {pages} ({filtered.length} users)
+        </span>
+        <button className="btn sm" disabled={page === pages} onClick={() => go(page + 1)}>
+          Next
+        </button>
+      </div>
+      {(edit === null || active) && (
+        <Editor
+          member={active || null}
+          self={edit === current}
+          groups={groups}
+          update={save}
+          close={() => setEdit(undefined)}
+          refresh={refresh}
+        />
+      )}
+    </section>
   );
 }
 
@@ -154,10 +200,16 @@ function Editor({
   member,
   close,
   refresh,
+  self,
+  groups,
+  update,
 }: {
   member: Member | null;
   close: () => void;
   refresh: () => void;
+  self: boolean;
+  groups: Group[];
+  update: Save;
 }) {
   const app = useApp();
   const [username, setUsername] = useState(member?.username || '');
@@ -190,7 +242,6 @@ function Editor({
                 display_name: changes.display_name === member.display_name ? undefined : changes.display_name,
                 is_admin: admin === member.is_admin ? undefined : admin,
                 disabled: disabled === member.disabled ? undefined : disabled,
-                password: password || undefined,
               },
         );
       } else await request('POST', path, 'personal', { ...changes, username, password });
@@ -205,6 +256,7 @@ function Editor({
   }
   return (
     <Modal
+      wide
       open
       onClose={() => {
         if (!busy) close();
@@ -249,35 +301,47 @@ function Editor({
             onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <div className="field">
-          <label htmlFor="member-pass">{member ? 'Reset password (optional)' : 'Password'}</label>
-          <input
-            className="input"
-            id="member-pass"
-            required={!member}
-            type="password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-          <small>12–72 bytes{member ? ' · Resetting or disabling signs out all devices.' : ''}</small>
-        </div>
+        {!member && (
+          <div className="field">
+            <label htmlFor="member-pass">Password</label>
+            <input
+              className="input"
+              id="member-pass"
+              required={!member}
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <small>12–72 bytes</small>
+          </div>
+        )}
         <div className="field">
           <label>
-            <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />{' '}
+            <input
+              type="checkbox"
+              disabled={self}
+              checked={admin}
+              onChange={(e) => setAdmin(e.target.checked)}
+            />{' '}
             Administrator
           </label>
         </div>
         {member && (
           <div className="field">
             <label>
-              <input type="checkbox" checked={disabled} onChange={(e) => setDisabled(e.target.checked)} />{' '}
-              Disable account
+              <input
+                type="checkbox"
+                disabled={self}
+                checked={disabled}
+                onChange={(e) => setDisabled(e.target.checked)}
+              />{' '}
+              Disabled
             </label>
           </div>
         )}
         <div className="modal-actions">
-          {member && (
+          {member && !self && (
             <button type="button" className="btn danger" disabled={busy} onClick={() => void save(true)}>
               Delete
             </button>
@@ -290,6 +354,64 @@ function Editor({
           </button>
         </div>
       </form>
+      {member && (
+        <div className="member-detail stack">
+          {self ? (
+            <a className="btn sm" href="#/account">
+              My account
+            </a>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                update('PATCH', 'users/' + member.id, { password }).then(
+                  () => setPassword(''),
+                  (e) => setError(errorMessage(e)),
+                );
+              }}
+            >
+              <h3>Reset password</h3>
+              <div className="choices">
+                <input
+                  aria-label="New password"
+                  className="input"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="New password · 12–72 bytes"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button className="btn sm">Reset password</button>
+              </div>
+              <small>Reset signs out all devices.</small>
+            </form>
+          )}
+          <div>
+            <h3>Group membership</h3>
+            <div className="choices">
+              {groups.length === 0 && 'No groups'}
+              {groups.map((g) => (
+                <label key={g.id}>
+                  <input
+                    type="checkbox"
+                    checked={g.user_ids.includes(member.id)}
+                    onChange={() =>
+                      update('PUT', 'groups/' + g.id, {
+                        name: g.name,
+                        description: g.description,
+                        user_ids: toggle(g.user_ids, member.id),
+                      }).catch((e) => setError(errorMessage(e)))
+                    }
+                  />{' '}
+                  {g.name}
+                </label>
+              ))}
+            </div>
+          </div>
+          <Sessions member={member} save={update} />
+        </div>
+      )}
     </Modal>
   );
 }
@@ -437,7 +559,13 @@ export default function Admin({ current }: { current: string }) {
         <fieldset className="controls stack" disabled={busy}>
           {tab === 0 ? (
             <>
-              <Accounts current={current} members={users} refresh={() => reload((v) => v + 1)} save={save} />
+              <Accounts
+                groups={settings.groups}
+                current={current}
+                members={users}
+                refresh={() => reload((v) => v + 1)}
+                save={save}
+              />
               <Groups users={users} settings={settings} save={save} />
               <Permissions users={users} settings={settings} save={save} />
             </>
@@ -506,17 +634,19 @@ function Groups({ users, settings, save }: Management) {
           <Buttons id={draft.id} endpoint="groups" save={save} close={close} />
         </form>
       ) : (
-        settings.groups.map((g) => (
-          <div key={g.id} className="row">
-            <div className="grow">
-              <strong>{g.name}</strong> · {g.user_ids.length} members
-              <p className="small muted">{g.description}</p>
+        <div className="group-list">
+          {settings.groups.map((g) => (
+            <div key={g.id} className="row">
+              <div className="grow">
+                <strong>{g.name}</strong> · {g.user_ids.length} members
+                <p className="small muted">{g.description}</p>
+              </div>
+              <button className="btn sm" onClick={() => edit(g)}>
+                Edit
+              </button>
             </div>
-            <button className="btn sm" onClick={() => edit(g)}>
-              Edit
-            </button>
-          </div>
-        ))
+          ))}
+        </div>
       )}
     </section>
   );
@@ -560,7 +690,7 @@ function Permissions({ users, settings, save, network = false }: Management & { 
           ? 'Anonymous clients use the shared workspace. Deny All suspends guest grants. Cassetto and Vitals require sign-in.'
           : 'Checkboxes control direct grants. Group access is additive. Defaults apply only when creating users.'}
       </p>
-      <div className="scroll">
+      <div className="scroll access-matrix">
         <table>
           <thead>
             <tr>

@@ -96,16 +96,21 @@ func (h *Handler) space() (total, free, room int64, err error) {
 }
 
 func (h *Handler) spaceLocked() (total, free, room int64, err error) {
-	var s syscall.Statfs_t
-	if err = syscall.Statfs(h.dir, &s); err != nil {
+	physical, available, err := h.diskSpace()
+	if err != nil {
 		return
 	}
-	physical := int64(s.Blocks) * int64(s.Bsize)
-	available := int64(s.Bavail) * int64(s.Bsize)
 	total = min(physical, h.capacity)
 	free = min(available, total-h.used)
 	room = min(available-physical/100*15, total-total/100*15-h.used)
 	return
+}
+func (h *Handler) diskSpace() (total, free int64, err error) {
+	var s syscall.Statfs_t
+	if err = syscall.Statfs(h.dir, &s); err != nil {
+		return
+	}
+	return int64(s.Blocks) * int64(s.Bsize), int64(s.Bavail) * int64(s.Bsize), nil
 }
 
 type guarded struct {
@@ -186,7 +191,8 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { tmp.Close(); h.unlink(tmp.Name()) }()
-	var name, album, mime, sum string
+	var name, album, mime, sum, note string
+	tags := []string{}
 	var n int64
 	var taken *time.Time
 	for {
@@ -226,6 +232,23 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+		case "tags", "note":
+			b, e := io.ReadAll(io.LimitReader(p, 8193))
+			if e != nil || len(b) > 8192 {
+				httpx.Error(w, 400, "invalid metadata")
+				return
+			}
+			if p.FormName() == "note" {
+				note = string(b)
+			} else if len(b) > 0 {
+				tags = append(tags, strings.Split(string(b), ",")...)
+				var valid bool
+				tags, valid = normalize(tags, nil)
+				if !valid {
+					httpx.Error(w, 400, "invalid tags")
+					return
+				}
+			}
 		case "album_id", "taken_at":
 			b, e := io.ReadAll(io.LimitReader(p, 100))
 			if e != nil || len(b) >= 100 {
@@ -246,6 +269,10 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "unexpected part")
 			return
 		}
+	}
+	if _, ok := normalize(nil, &note); !ok {
+		httpx.Error(w, 400, "invalid note")
+		return
 	}
 	if name == "" || (album != "" && !httpx.UUID(album)) {
 		httpx.Error(w, 400, "invalid file or album")
@@ -279,8 +306,8 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	item, err := one(ctx, h.db, `INSERT INTO cassetto_items(workspace_id,id,album_id,original_filename,mime_type,media_kind,size_bytes,sha256,taken_at,local_rel_path)
- VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (workspace_id,sha256) DO NOTHING RETURNING `+fields, owner, id, album, name, mime, classify(mime), n, sum, taken, rel)
+	item, err := one(ctx, h.db, `INSERT INTO cassetto_items(workspace_id,id,album_id,original_filename,mime_type,media_kind,size_bytes,sha256,taken_at,local_rel_path,note,tags)
+ VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (workspace_id,sha256) DO NOTHING RETURNING `+fields, owner, id, album, name, mime, classify(mime), n, sum, taken, rel, note, tags)
 	duplicate := errors.Is(err, pgx.ErrNoRows)
 	status := 201
 	if err != nil {
