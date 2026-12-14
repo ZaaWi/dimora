@@ -5,7 +5,9 @@
   background: var(--surface);
   color: var(--muted);
   border-radius: 10px;
-  padding: 6px;
+  padding: 10px;
+  -webkit-flex: 1;
+  flex: 1;
   font-size: 14px;
 }
 .cas-drop:hover,
@@ -96,6 +98,7 @@
   border-color: var(--accent);
 }
 .cas-thumb {
+  position: relative;
   display: block;
   height: 116px;
   background: var(--surface-2);
@@ -119,7 +122,9 @@
   font: inherit;
   color: inherit;
   text-align: left;
-  width: calc(100% - 32px);
+  -webkit-flex: 1;
+  flex: 1;
+  min-width: 0;
   vertical-align: middle;
   display: inline-block;
   cursor: pointer;
@@ -178,26 +183,58 @@
 .cas-filters .btn { border-radius: 24px; }
 .cas-filters select.input { max-width: 160px; }
 .cas-filters input.input { -webkit-flex-basis: 250px; flex-basis: 250px; }
-.cas-filters small { margin-left: auto; color: var(--muted); }
-.cas-chips {
-  overflow: hidden;
-  white-space: nowrap;
-}
-.cas-chips span {
-  display: inline-block;
+.cas-icon {
   vertical-align: middle;
-  font-size: 12px;
-  background: #e3f1eb;
-  background: var(--accent-soft);
-  color: var(--accent);
-  max-width: 38%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border-radius: 5px;
-  margin: 5px 3px 0 0;
-  padding: 2px 5px;
+  -webkit-flex: none;
+  flex: none;
 }
-.cas-file .pill { font-size: 12px; white-space: normal; }
+.cas-actions .cas-icon, .cas-filters .cas-icon, .cas-strip .cas-icon, .cas-drop .cas-icon {
+  margin-right: 5px;
+}
+.cas-strip .cas-icon, .cas-drop .cas-icon { color: var(--accent); }
+.cas-strip .cas-low { color: var(--warn); font-weight: 700; }
+.cas-upload .cas-icon { margin-right: 5px; }
+.cas-corner {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 5px;
+  line-height: 1;
+  background: rgba(16, 19, 23, 0.86);
+  color: #fff;
+  border-radius: 8px;
+}
+.cas-kind { left: 6px; right: auto; }
+.cas-name {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+}
+.cas-name span, .cas-name input {
+  -webkit-flex: none;
+  flex: none;
+}
+.cas-name span {
+  margin-left: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cas-name .cas-icon { width: 14px; height: 14px; margin-right: 2px; }
+@media (max-width: 640px) {
+  .cas-strip > * {
+    -webkit-flex: 1 1 0%;
+    flex: 1 1 0%;
+    min-width: 0;
+    padding: 8px 5px;
+    font-size: 13px;
+    overflow-wrap: break-word;
+  }
+  .cas-actions .btn, .cas-filters .btn.sm { padding: 6px; font-size: 13px; }
+  .cas-filters select.input { -webkit-flex-basis: 100px; flex-basis: 100px; }
+  .cas-filters input.input { -webkit-flex-basis: 145px; flex-basis: 145px; }
+  .cas-upload .btn.sm, .cas-drop { padding: 8px 4px; font-size: 13px; }
+}
 .cas-inspector img, .cas-inspector video {
   display: block;
   margin: 0 auto;

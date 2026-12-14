@@ -63,7 +63,9 @@ func contentType(name string) string {
 		return "text/css; charset=utf-8"
 	case ".svg":
 		return "image/svg+xml"
-	case ".json", ".webmanifest":
+	case ".webmanifest":
+		return "application/manifest+json"
+	case ".json":
 		return "application/json"
 	case ".png":
 		return "image/png"

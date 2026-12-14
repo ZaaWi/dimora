@@ -1,11 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { currentUserID, fileSize, request } from '../api';
 import { LockIcon, Modal, View, errorMessage, useApp } from '../ui';
 import './cassetto.css';
 
 const root = '/api/v1/cassetto/';
-const tabs = ['All', 'Photos', 'Videos', 'Documents', 'Albums'];
-const kinds = ['', 'photo', 'video', 'document'];
+const cloud = 'M6 19a5 5 0 0 1-.6-10A7 7 0 0 1 19 10a4.5 4.5 0 0 1-.5 9Z';
+const paths = {
+  cloud,
+  backed: cloud + ' M9 13l2 2 4-4',
+  drive: 'M3 13l3-9h12l3 9v7H3z M3 13h18 M7 16.5h.1 M11 16.5h.1',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
+  upload: 'M12 15V3m-5 5 5-5 5 5 M3 14v6h18v-6',
+  check: 'M4 12l5 5L20 6',
+  tag: 'M3 3h9l10 10-9 9L3 12Z M8 8h.1',
+  folder: 'M2 5h8l2 3h10v12H2Z',
+  photo: 'M3 3h18v18H3Z M3 17l5-5 4 4 4-5 5 5 M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+  video: 'M2 6h13v12H2z M15 10l7-4v12l-7-4',
+  document: 'M5 2h9l5 5v15H5Z M14 2v6h5 M9 12h6 M9 16h6',
+  note: 'M4 3h16v12l-6 6H4Z M14 21v-6h6 M8 8h8 M8 12h4',
+};
+type SymbolName = keyof typeof paths;
+function Icon({ name }: { name: SymbolName }) {
+  return (
+    <svg
+      className="cas-icon"
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
+}
+const media = [
+  ['All', 'all', null],
+  ['Photos', 'photo', 'photo'],
+  ['Videos', 'video', 'video'],
+  ['Docs', 'document', 'document'],
+] as const;
+const stores = [
+  ['All', 'all', null],
+  ['Cloud', 'cloud', 'cloud'],
+  ['Local', 'server', 'drive'],
+  ['Queued', 'queued', 'clock'],
+] as const;
 interface Item {
   id: string;
   original_filename: string;
@@ -73,7 +118,15 @@ function upload(file: File, tags: string, note: string, userID: string, progress
     xhr.send(data);
   });
 }
-function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: boolean) => void }) {
+function Offload({
+  refresh,
+  onBusy,
+  children,
+}: {
+  refresh: () => void;
+  onBusy: (active: boolean) => void;
+  children: ReactNode;
+}) {
   const [extra, expand] = useState(false);
   const [tags, setTags] = useState('');
   const [note, setNote] = useState('');
@@ -146,19 +199,10 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
   }
   return (
     <section className="cas-offload">
-      <div className="page-head">
-        <h1>Cassetto</h1>
-        <div className="spacer" />
-        <button
-          className="btn ghost sm"
-          aria-expanded={extra}
-          disabled={!!busy}
-          onClick={() => expand(!extra)}
-        >
-          Add tags or note to upload
-        </button>
+      <div className="cas-row cas-actions">
         <label className="btn primary cas-picker">
-          {busy ? 'Saving…' : 'Upload Files'}
+          <Icon name="upload" />
+          {busy ? 'Saving…' : 'Upload'}
           <input
             aria-label="Upload Files"
             type="file"
@@ -172,6 +216,7 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
             }}
           />
         </label>
+        {children}
       </div>
       {extra && (
         <div className="cas-row">
@@ -194,15 +239,28 @@ function Offload({ refresh, onBusy }: { refresh: () => void; onBusy: (active: bo
           />
         </div>
       )}
-      <div
-        className="cas-drop"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (!busy && e.dataTransfer.files.length) void start(Array.from(e.dataTransfer.files));
-        }}
-      >
-        {busy ? 'Keep this page open until saving finishes.' : 'Drop photos, videos or documents here'}
+      <div className="cas-row cas-upload">
+        <button
+          className="btn ghost sm"
+          title="Upload tags and note"
+          aria-expanded={extra}
+          disabled={!!busy}
+          onClick={() => expand(!extra)}
+        >
+          <Icon name="note" />
+          Details
+        </button>
+        <div
+          className="cas-drop"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            if (!busy && e.dataTransfer.files.length) void start(Array.from(e.dataTransfer.files));
+          }}
+        >
+          <Icon name="upload" />
+          {busy ? 'Keep this page open' : 'Drop files or tap Upload'}
+        </div>
       </div>
       <div aria-live="polite">
         {notice && <p role="alert">{notice}</p>}
@@ -257,7 +315,6 @@ function Thumb({ item }: { item: Item }) {
     <img src={url} alt="" onError={() => setUrl('')} />
   ) : (
     <span className="cas-badge">
-      {item.media_kind === 'video' ? '▶ ' : ''}
       {item.original_filename.match(/\.([a-z0-9]{1,6})$/i)?.[1] || item.media_kind}
     </span>
   );
@@ -270,9 +327,11 @@ function splitTags(value: string) {
     .split(/[,\s]+/)
     .filter(Boolean);
 }
+function backed(item: Item) {
+  return item.sync_state === 'synced' || item.sync_state === 'cloud_only';
+}
 function location(item: Item) {
-  if (item.sync_state === 'synced' || item.sync_state === 'cloud_only')
-    return item.on_server ? 'Cloud + Local' : 'Cloud Only';
+  if (backed(item)) return item.on_server ? 'Cloud + Local' : 'Cloud Only';
   return 'Waiting to Sync';
 }
 const deletion = 'Delete these files from Cassetto? Existing cloud backups will remain.';
@@ -527,6 +586,7 @@ function Gallery() {
   const [tag, setTag] = useState('');
   const [batchTags, setBatchTags] = useState<Item[]>();
   const [managing, manage] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const [selected, select] = useState<string[]>([]);
   const [version, reload] = useState(0);
   const [preview, show] = useState<{ item: Item; url: string }>();
@@ -538,6 +598,7 @@ function Gallery() {
 
   const refresh = () => reload((n) => n + 1);
   const reset = () => {
+    setSelecting(false);
     select([]);
     setZip('');
     setPage(1);
@@ -571,7 +632,7 @@ function Gallery() {
           '&storage=' +
           storage +
           '&kind=' +
-          (kinds[tabs.indexOf(tab)] || 'all') +
+          (media.find(([label]) => label === tab)?.[1] || 'all') +
           '&album_id=' +
           album +
           '&tag=' +
@@ -653,6 +714,39 @@ function Gallery() {
   const viewing = albums.find((a) => a.id === album);
   return (
     <>
+      <h1>Cassetto</h1>
+      {summary && (
+        <div className="cas-strip">
+          <div>
+            <strong>
+              <Icon name="cloud" />
+              Cloud
+            </strong>
+            {summary.cloud_items} · {fileSize(summary.cloud_bytes)}
+            <small>{summary.cloud_connected && summary.sync_enabled ? 'Synced' : 'Offline'}</small>
+          </div>
+          <div>
+            <strong>
+              <Icon name="drive" />
+              Local
+            </strong>
+            {summary.local_items} · {fileSize(summary.local_bytes)}
+            <small
+              className={summary.staging_used_bytes > summary.hot_cache_cap_bytes * 0.7 ? 'cas-low' : ''}
+            >
+              {fileSize(summary.staging_available_bytes)} free
+            </small>
+          </div>
+          <div>
+            <strong>
+              <Icon name="clock" />
+              Queue
+            </strong>
+            {summary.queued_items} · {fileSize(summary.queued_bytes)}
+            <small>{summary.queued_items ? 'Pending' : 'Up to date'}</small>
+          </div>
+        </div>
+      )}
       <Offload
         key={receipt}
         onBusy={setUploading}
@@ -660,59 +754,54 @@ function Gallery() {
           refresh();
           window.setTimeout(refresh, 2500);
         }}
-      />
-      {summary && (
-        <div className="cas-strip">
-          <div>
-            <strong>Cloud Vault</strong>
-            {summary.cloud_items} items · {fileSize(summary.cloud_bytes)}
-            <small>
-              {summary.cloud_connected && summary.sync_enabled ? (
-                'Backed up & encrypted'
-              ) : (
-                <span className="pill">
-                  {summary.cloud_connected ? 'Cloud sync paused' : 'Cloud sync disconnected'}
-                </span>
-              )}
-            </small>
-          </div>
-          <div>
-            <strong>Local Cache</strong>
-            {summary.local_items} items · {fileSize(summary.local_bytes)}
-            <small>{fileSize(summary.staging_available_bytes)} available before next sync</small>
-          </div>
-          <div>
-            <strong>Waiting to Sync</strong>
-            {summary.queued_items
-              ? summary.queued_items + ' items · ' + fileSize(summary.queued_bytes)
-              : 'All items synced'}
-          </div>
-        </div>
-      )}
-      {summary && summary.staging_used_bytes > summary.hot_cache_cap_bytes * 0.7 && (
-        <p className="cas-saved" role="status">
-          {fileSize(summary.staging_available_bytes)} available before next sync. The next sync will back up
-          uploaded files to Cloud Vault and free space for more.
-        </p>
-      )}
+      >
+        {(tab !== 'Albums' || album) && (
+          <button
+            className={'btn' + (selecting ? ' primary' : '')}
+            aria-pressed={selecting}
+            onClick={() => {
+              setSelecting(!selecting);
+              select([]);
+              setZip('');
+            }}
+          >
+            <Icon name="check" />
+            Select
+          </button>
+        )}
+        <button className="btn" onClick={() => manage(true)}>
+          <Icon name="tag" />
+          Tags
+        </button>
+        <button
+          className={'btn' + (tab === 'Albums' ? ' primary' : '')}
+          aria-pressed={tab === 'Albums'}
+          onClick={() => {
+            reset();
+            setAlbum('');
+            setTab(tab === 'Albums' && !album ? 'All' : 'Albums');
+          }}
+        >
+          <Icon name="folder" />
+          Albums
+        </button>
+      </Offload>
       {!(tab === 'Albums' && !album) && (
         <div className="cas-row cas-filters" role="group" aria-label="Storage">
-          {['All', 'Cloud Vault', 'Local Cache', 'Waiting to Sync'].map((label, i) => {
-            const key = ['all', 'cloud', 'server', 'queued'][i];
-            return (
-              <button
-                key={key}
-                className={'btn sm ' + (storage === key ? 'primary' : '')}
-                aria-pressed={storage === key}
-                onClick={() => {
-                  reset();
-                  setStorage(key);
-                }}
-              >
-                {label}
-              </button>
-            );
-          })}
+          {stores.map(([label, key, icon]) => (
+            <button
+              key={key}
+              className={'btn sm ' + (storage === key ? 'primary' : '')}
+              aria-pressed={storage === key}
+              onClick={() => {
+                reset();
+                setStorage(key);
+              }}
+            >
+              {icon && <Icon name={icon} />}
+              {label}
+            </button>
+          ))}
           <select
             className="input"
             aria-label="Filter by tag"
@@ -733,7 +822,7 @@ function Gallery() {
             className="input"
             type="search"
             aria-label="Search files"
-            placeholder="Search filenames, notes and tags"
+            placeholder="Search files"
             value={query}
             onChange={(e) => {
               reset();
@@ -760,10 +849,7 @@ function Gallery() {
         </div>
       )}
       <div className="cas-row cas-filters" role="group" aria-label="Media">
-        <button className="btn sm" onClick={() => manage(true)}>
-          Manage Tags
-        </button>
-        {tabs.map((t) => (
+        {media.map(([t, , icon]) => (
           <button
             key={t}
             className={'btn sm ' + (t === tab ? 'primary' : 'ghost')}
@@ -771,18 +857,13 @@ function Gallery() {
             onClick={() => {
               reset();
               setTab(t);
-
               setAlbum('');
             }}
           >
+            {icon && <Icon name={icon} />}
             {t}
           </button>
         ))}
-        {(tab !== 'Albums' || album) && (
-          <small>
-            Page {page} of {pages} · {total} items
-          </small>
-        )}
       </div>
       {error && (
         <p role="alert">
@@ -899,37 +980,56 @@ function Gallery() {
           )}
           <div className="cas-grid">
             {items.map((item) => {
-              const checked = selected.indexOf(item.id) >= 0;
+              const checked = selected.includes(item.id);
+              const toggle = () => {
+                setZip('');
+                select(checked ? selected.filter((id) => id !== item.id) : selected.concat(item.id));
+              };
+              const activate = selecting ? toggle : () => open(item);
+              const synced = backed(item);
+              const status = synced ? 'Backed up to Cloud' : 'Queued for Cloud Sync';
+              const kind = item.media_kind;
               return (
                 <article className={'cas-file' + (checked ? ' checked' : '')} key={item.id}>
                   <button
                     className="cas-thumb"
-                    onClick={() => open(item)}
-                    aria-label={'Open ' + item.original_filename}
+                    onClick={activate}
+                    aria-pressed={selecting ? checked : undefined}
+                    aria-label={(selecting ? 'Select ' : 'Open ') + item.original_filename + ', ' + status}
                   >
                     <Thumb item={item} />
+                    <span className="cas-corner" title={status}>
+                      <Icon name={synced ? 'backed' : 'clock'} />
+                    </span>
+                    {(kind === 'video' || kind === 'document') && (
+                      <span className="cas-corner cas-kind" title={kind === 'video' ? 'Video' : 'Document'}>
+                        <Icon name={kind} />
+                      </span>
+                    )}
                   </button>
                   <div className="cas-name">
-                    <input
-                      aria-label={'Select ' + item.original_filename}
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
-                        setZip('');
-                        select(checked ? selected.filter((id) => id !== item.id) : selected.concat(item.id));
-                      }}
-                    />
-                    <button title={item.original_filename} onClick={() => open(item)}>
+                    {selecting && (
+                      <input
+                        aria-label={'Select ' + item.original_filename}
+                        type="checkbox"
+                        checked={checked}
+                        onChange={toggle}
+                      />
+                    )}
+                    <button title={item.original_filename} onClick={activate}>
                       {item.original_filename}
                     </button>
-                  </div>
-                  <small className="pill">{location(item)}</small>
-                  <div className="cas-chips">
-                    {item.note && <span>Note</span>}
-                    {item.tags.slice(0, 2).map((t) => (
-                      <span key={t}>{t}</span>
-                    ))}
-                    {item.tags.length > 2 && <span>+{item.tags.length - 2}</span>}
+                    {!!item.tags.length && (
+                      <span title={item.tags.join(', ')} aria-label={item.tags.length + ' tags'}>
+                        <Icon name="tag" />
+                        {item.tags.length}
+                      </span>
+                    )}
+                    {item.note && (
+                      <span title="Note" role="img" aria-label="Note">
+                        <Icon name="note" />
+                      </span>
+                    )}
                   </div>
                 </article>
               );
