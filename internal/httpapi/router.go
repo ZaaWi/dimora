@@ -130,7 +130,11 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 		}
 		if options.Cassetto != nil && cassetto.Streaming(r) {
 			controller := http.NewResponseController(w)
-			_ = controller.SetReadDeadline(time.Time{})
+			if r.Method == http.MethodPost {
+				_ = controller.SetReadDeadline(time.Now().Add(cassetto.UploadIdleTimeout))
+			} else {
+				_ = controller.SetReadDeadline(time.Time{})
+			}
 			_ = controller.SetWriteDeadline(time.Time{})
 			api.ServeHTTP(w, r)
 			return

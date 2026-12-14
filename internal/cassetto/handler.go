@@ -22,6 +22,7 @@ type Handler struct {
 	files                  sync.RWMutex
 	disk                   sync.Mutex
 	used, staged, capacity int64
+	pending                int64 // reserved writes that Statfs may not reflect yet
 	uploads, thumbs        chan struct{}
 	jobs                   chan string
 	policy                 sync.Mutex

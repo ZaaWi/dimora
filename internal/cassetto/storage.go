@@ -23,7 +23,11 @@ import (
 	"home-keep/internal/httpx"
 )
 
-const gib = 1 << 30
+const (
+	gib               = 1 << 30
+	uploadSlots       = 2
+	UploadIdleTimeout = 60 * time.Second
+)
 
 var full = errors.New("Not enough space. Try a smaller upload after sync")
 
@@ -36,7 +40,7 @@ func New(ctx context.Context, db *pgxpool.Pool, secret string) (*Handler, error)
 		dir: dir, db: db, secret: []byte(secret), capacity: 40 * gib,
 		hosts:   strings.Split(os.Getenv("CASSETTO_OPS_HOSTS"), ","),
 		token:   os.Getenv("CASSETTO_OPS_TOKEN"),
-		uploads: make(chan struct{}, 1),
+		uploads: make(chan struct{}, uploadSlots),
 		thumbs:  make(chan struct{}, 1),
 		jobs:    make(chan string, 1),
 	}
@@ -100,6 +104,7 @@ func (h *Handler) spaceLocked() (total, free, room int64, err error) {
 	if err != nil {
 		return
 	}
+	available -= h.pending
 	total = min(physical, h.capacity)
 	free = min(available, total-h.used)
 	room = min(available-physical/100*15, total-total/100*15-h.used)
@@ -133,14 +138,26 @@ type guarded struct {
 }
 
 func (g guarded) Write(b []byte) (int, error) {
-	g.h.disk.Lock()
-	defer g.h.disk.Unlock()
-	_, _, room, err := g.h.spaceLocked()
-	if err != nil || room < int64(len(b)) {
+	h, size := g.h, int64(len(b))
+	h.disk.Lock()
+	_, _, room, err := h.spaceLocked()
+	if err != nil || room < size {
+		h.disk.Unlock()
 		return 0, full
 	}
+	// Reserve both budgets before letting another writer check headroom.
+	h.pending += size
+	h.account(g.f.Name(), size)
+	h.disk.Unlock()
+
 	n, err := g.f.Write(b)
-	g.h.account(g.f.Name(), int64(n))
+
+	h.disk.Lock()
+	h.pending -= size
+	if n != len(b) {
+		h.account(g.f.Name(), int64(n)-size)
+	}
+	h.disk.Unlock()
 	if errors.Is(err, syscall.ENOSPC) {
 		err = full
 	}
@@ -165,7 +182,7 @@ func (h *Handler) unlink(path string) error {
 
 func digest(dst io.Writer, src io.Reader) (string, int64, error) {
 	sum := sha256.New()
-	n, err := io.CopyBuffer(dst, io.TeeReader(src, sum), make([]byte, 256<<10))
+	n, err := io.Copy(io.MultiWriter(dst, sum), src)
 	return fmt.Sprintf("%x", sum.Sum(nil)), n, err
 }
 
@@ -181,14 +198,29 @@ func classify(m string) string {
 	return "other"
 }
 
+type uploadReader struct {
+	io.Reader
+	controller *http.ResponseController
+}
+
+func (r uploadReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if n > 0 {
+		_ = r.controller.SetReadDeadline(time.Now().Add(UploadIdleTimeout))
+	}
+	return n, err
+}
+
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
-	// Serialize multipart writes on the single spinning disk.
+	// Bound concurrent streams and their 256 KiB write buffers.
 	select {
 	case h.uploads <- struct{}{}:
 		defer func() { <-h.uploads }()
 	case <-r.Context().Done():
 		return
 	}
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(UploadIdleTimeout))
 	_, _, room, err := h.space()
 	if err != nil || room <= 0 || r.ContentLength > room {
 		httpx.Error(w, 507, full.Error())
@@ -218,6 +250,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 400, "incomplete upload")
 			return
 		}
+		part := uploadReader{p, controller}
 		switch p.FormName() {
 		case "file":
 			if name != "" || !httpx.ValidText(p.FileName(), 1, 512) {
@@ -225,7 +258,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			name = p.FileName()
-			reader := bufio.NewReaderSize(p, 256<<10)
+			reader := bufio.NewReader(part)
 			head, _ := reader.Peek(512)
 			mime = http.DetectContentType(head)
 			if mime == "application/octet-stream" || mime == "application/zip" {
@@ -247,7 +280,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "tags", "note":
-			b, e := io.ReadAll(io.LimitReader(p, 8193))
+			b, e := io.ReadAll(io.LimitReader(part, 8193))
 			if e != nil || len(b) > 8192 {
 				httpx.Error(w, 400, "invalid metadata")
 				return
@@ -264,7 +297,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case "album_id", "taken_at":
-			b, e := io.ReadAll(io.LimitReader(p, 100))
+			b, e := io.ReadAll(io.LimitReader(part, 100))
 			if e != nil || len(b) >= 100 {
 				httpx.Error(w, 400, "invalid metadata")
 				return

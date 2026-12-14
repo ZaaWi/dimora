@@ -89,34 +89,95 @@ interface Link {
 }
 const api = <T,>(path: string, method = 'GET', body?: unknown) =>
   request<T>(method, root + path, 'personal', body);
-function upload(file: File, tags: string, note: string, userID: string, progress: (percent: number) => void) {
+const uploadErrors: Record<number, string> = {
+  408: 'Request timed out',
+  413: 'File too large',
+  502: 'Bad gateway',
+  503: 'Service unavailable',
+  507: 'Insufficient storage',
+};
+
+function upload(
+  file: File,
+  tags: string,
+  note: string,
+  userID: string,
+  activeXhrRef: { current: XMLHttpRequest | null },
+  progress: (percent: number) => void,
+) {
   return new Promise<boolean>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', root + 'upload', true);
     xhr.setRequestHeader('X-User-ID', userID);
     xhr.setRequestHeader('X-Workspace', 'personal');
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) progress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => {
-      try {
-        const result = JSON.parse(xhr.responseText);
-        if ((xhr.status === 200 || xhr.status === 201) && result.item?.size_bytes === file.size) {
-          resolve(result.duplicate);
-          return;
-        }
-        reject(new Error(result.error || 'Unable to verify upload'));
-      } catch {
-        reject(new Error('Unable to verify upload'));
-      }
-    };
-    xhr.onerror = xhr.onabort = () => reject(new Error('Upload interrupted'));
     const data = new FormData();
     data.append('tags', splitTags(tags).join(','));
     data.append('note', note);
     data.append('file', file);
-    xhr.send(data);
+
+    let timer: number;
+    let loaded = 0;
+    let finalizing = false;
+    const stalled = 'Upload stalled — connection timed out';
+    function finish(error: string, duplicate = false) {
+      if (activeXhrRef.current !== xhr) return;
+      window.clearTimeout(timer);
+      activeXhrRef.current = null;
+      if (error) reject(new Error(error));
+      else resolve(duplicate);
+    }
+    function watch(ms: number) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        // Settle first because abort can dispatch onabort synchronously.
+        finish(stalled);
+        xhr.abort();
+      }, ms);
+    }
+    xhr.upload.onprogress = (e) => {
+      if (activeXhrRef.current !== xhr || finalizing || e.loaded <= loaded) return;
+      loaded = e.loaded;
+      watch(45000);
+      if (e.lengthComputable && e.total) progress(Math.round((loaded / e.total) * 100));
+    };
+    xhr.upload.onload = () => {
+      if (activeXhrRef.current !== xhr || finalizing) return;
+      finalizing = true;
+      watch(60000);
+      progress(100);
+    };
+    xhr.onload = () => {
+      const ok = xhr.status === 200 || xhr.status === 201;
+      const fallback = ok
+        ? 'Unable to verify upload'
+        : 'HTTP ' + xhr.status + ' · ' + (uploadErrors[xhr.status] || xhr.statusText || 'Upload failed');
+      try {
+        const result = JSON.parse(xhr.responseText);
+        if (ok && result.item?.size_bytes === file.size) finish('', result.duplicate);
+        else finish(result.error || fallback);
+      } catch {
+        finish(fallback);
+      }
+    };
+    xhr.onerror = () => finish('Upload interrupted');
+    xhr.onabort = () => finish('Upload cancelled');
+    xhr.ontimeout = () => finish(stalled);
+    activeXhrRef.current = xhr;
+    watch(45000);
+    try {
+      xhr.send(data);
+    } catch {
+      finish('Upload interrupted');
+    }
   });
+}
+
+const emptyBatch = { count: 0, done: 0, duplicate: 0, name: '', percent: 0, error: '' };
+interface Remaining {
+  files: File[];
+  userID: string;
+  tags: string;
+  note: string;
 }
 function Offload({
   refresh,
@@ -130,7 +191,9 @@ function Offload({
   const [extra, expand] = useState(false);
   const [tags, setTags] = useState('');
   const [note, setNote] = useState('');
-  const [batch, setBatch] = useState({ count: 0, done: 0, duplicate: 0, name: '', percent: 0, error: '' });
+  const [batch, setBatch] = useState(emptyBatch);
+  const [remaining, setRemaining] = useState<Remaining>();
+  const activeXhrRef = useRef<XMLHttpRequest | null>(null);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState('');
   const busy = checking || (batch.done < batch.count && !batch.error);
@@ -139,17 +202,26 @@ function Offload({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      activeXhrRef.current?.abort();
     };
   }, []);
-  async function start(files: File[]) {
+  async function start(files: File[], retry?: Remaining) {
+    const userID = retry ? retry.userID : currentUserID();
+    const offset = retry ? batch.done : 0;
+    let duplicate = retry ? batch.duplicate : 0;
+    const uploadTags = retry ? retry.tags : extra ? tags : '';
+    const uploadNote = retry ? retry.note : extra ? note : '';
     onBusy(true);
-    const userID = currentUserID();
     setChecking(true);
     setNotice('');
-    setBatch({ count: 0, done: 0, duplicate: 0, name: '', percent: 0, error: '' });
+    if (!retry) {
+      setRemaining(undefined);
+      setBatch(emptyBatch);
+    }
     try {
       const selected = files.reduce((n, f) => n + f.size, 0);
       const { staging_available_bytes: available } = await api<Summary>('summary');
+      if (!mounted.current) return;
       if (!Number.isFinite(available)) throw new Error();
       if (selected > available) {
         const size = (n: number) => fileSize(n) + (n >= 1000 ? ' (' + n.toLocaleString() + ' bytes)' : '');
@@ -164,13 +236,14 @@ function Offload({
         return;
       }
     } catch {
+      if (!mounted.current) return;
       setNotice('Could not check available space. Please try again.');
       onBusy(false);
       return;
     } finally {
-      setChecking(false);
+      if (mounted.current) setChecking(false);
     }
-    let duplicate = 0;
+    setRemaining(undefined);
     for (let i = 0; i < files.length; i++) {
       if (!mounted.current) return;
       if (currentUserID() !== userID) {
@@ -179,17 +252,20 @@ function Offload({
         return;
       }
       const name = files[i].name;
-      const state = { name, count: files.length, done: i, duplicate, percent: 0, error: '' };
+      const state = { name, count: offset + files.length, done: offset + i, duplicate, percent: 0, error: '' };
       setBatch(state);
       try {
         if (
-          await upload(files[i], extra ? tags : '', extra ? note : '', userID, (percent) =>
+          await upload(files[i], uploadTags, uploadNote, userID, activeXhrRef, (percent) =>
             setBatch({ ...state, percent }),
           )
         )
           duplicate++;
-        setBatch({ ...state, duplicate, done: i + 1, percent: 100 });
+        if (!mounted.current) return;
+        setBatch({ ...state, duplicate, done: state.done + 1, percent: 100 });
       } catch (e) {
+        if (!mounted.current) return;
+        setRemaining({ files: files.slice(i), userID, tags: uploadTags, note: uploadNote });
         setBatch({ ...state, error: errorMessage(e) });
         break;
       }
@@ -269,6 +345,9 @@ function Offload({
         ) : (
           busy && (
             <div className="cas-progress">
+              <button className="btn sm cas-cancel" onClick={() => activeXhrRef.current?.abort()}>
+                Cancel
+              </button>
               {batch.name} · {batch.percent}%
               <progress aria-label="Current file" max={100} value={batch.percent} />
               {batch.done} of {batch.count} saved
@@ -278,10 +357,29 @@ function Offload({
         )}
         {batch.duplicate > 0 && <p>{batch.duplicate} already saved · skipped</p>}
         {batch.error ? (
-          <p role="alert">
-            {batch.name} · {batch.error}. {batch.done} of {batch.count} saved. Keep your files and select them
-            again to retry.
-          </p>
+          <div>
+            <p role="alert">
+              {batch.name} · {batch.error}. {batch.done} of {batch.count} saved.
+            </p>
+            <div className="cas-row">
+              {remaining && (
+                <button className="btn primary sm" disabled={busy} onClick={() => void start(remaining.files, remaining)}>
+                  Retry Remaining
+                </button>
+              )}
+              <button
+                className="btn ghost sm"
+                disabled={busy}
+                onClick={() => {
+                  setRemaining(undefined);
+                  setNotice('');
+                  setBatch(emptyBatch);
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
         ) : (
           batch.count > 0 &&
           !busy && (
