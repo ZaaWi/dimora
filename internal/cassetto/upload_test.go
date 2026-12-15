@@ -185,3 +185,17 @@ func TestBlockedWriteDoesNotBlockSpace(t *testing.T) {
 		t.Fatal("write reservation was not reconciled")
 	}
 }
+
+func TestEmptyUpload(t *testing.T) {
+	h := uploadHandler(t)
+	r := httptest.NewRequest("POST", base+"upload", strings.NewReader(fileStart+"\r\n--test--\r\n"))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+	w := httptest.NewRecorder()
+	h.upload(w, r)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "empty file cannot be uploaded") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if files, err := os.ReadDir(filepath.Join(h.dir, "tmp")); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}

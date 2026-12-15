@@ -144,6 +144,7 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	data, err := one(r.Context(), h.db, `SELECT cloud_connected,sync_enabled,timezone,window_start,window_end,bwlimit_kbps,hot_cache_cap_bytes,coalesce(octet_length(encrypted_rclone_conf),0)>0 AS has_saved_remote,last_sync_started_at,last_sync_finished_at,last_sync_status,last_sync_error,
+ (SELECT coalesce(jsonb_agg(r ORDER BY started_at DESC,id DESC),'[]'::jsonb) FROM cassetto_sync_runs r) recent_runs,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='staged') staged,
  (SELECT min(created_at) FROM cassetto_items WHERE sync_state='staged') oldest_staged_at,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='error') errors,

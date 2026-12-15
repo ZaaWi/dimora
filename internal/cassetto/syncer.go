@@ -164,6 +164,10 @@ func (h *Handler) worker(ctx context.Context) {
 		case <-tick.C:
 		}
 		h.cycle(ctx, action)
+		select {
+		case <-tick.C:
+		default:
+		}
 	}
 }
 
@@ -204,11 +208,22 @@ func (h *Handler) cycle(parent context.Context, action string) {
 	if h.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM cassetto_items WHERE sync_state IN ('staged','error','syncing'))").Scan(&queued) != nil || !queued {
 		return
 	}
-	_, err = h.db.Exec(ctx, `UPDATE cassetto_ops_config SET last_sync_started_at=now(),last_sync_status='running',last_sync_error=''`)
+	trigger := "scheduled"
+	if action == "sync_now" {
+		trigger = "manual"
+	}
+	var runID string
+	err = h.db.QueryRow(ctx, `WITH prune AS (
+        DELETE FROM cassetto_sync_runs WHERE id IN (
+            SELECT id FROM cassetto_sync_runs ORDER BY started_at DESC,id DESC OFFSET 99)
+    ), started AS (
+        UPDATE cassetto_ops_config SET last_sync_started_at=now(),last_sync_finished_at=NULL,last_sync_status='running',last_sync_error=''
+    )
+    INSERT INTO cassetto_sync_runs(trigger,status) VALUES($1,'running') RETURNING id::text`, trigger).Scan(&runID)
 	if err != nil {
 		return
 	}
-	err = h.withConfig(c, func(path string) error { return h.syncItems(ctx, parent, path, c.Rate) })
+	err = h.withConfig(c, func(path string) error { return h.syncItems(ctx, parent, runID, path, c.Rate) })
 	status, message := "ok", ""
 	if err != nil {
 		status, message = "error", "Cloud transfer or verification failed"
@@ -216,8 +231,14 @@ func (h *Handler) cycle(parent context.Context, action string) {
 	if ctx.Err() != nil {
 		status, message = "paused", ""
 	}
-	_, _ = h.db.Exec(parent, "UPDATE cassetto_ops_config SET last_sync_finished_at=now(),last_sync_status=$1,last_sync_error=$2", status, message)
-
+	finish, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	defer stop()
+	if _, err := h.db.Exec(finish, `WITH finished AS (
+        UPDATE cassetto_sync_runs SET finished_at=now(),status=$1,error_message=$2 WHERE id=$3
+    )
+    UPDATE cassetto_ops_config SET last_sync_finished_at=now(),last_sync_status=$1,last_sync_error=$2`, status, message, runID); err != nil {
+		slog.Error("Cannot finish Cassetto sync run", "run", runID, "error", err)
+	}
 }
 
 type pending struct {
@@ -225,16 +246,23 @@ type pending struct {
 	Date                   time.Time
 }
 
-func (h *Handler) syncItems(ctx, parent context.Context, path string, rate int) error {
+func (h *Handler) syncItems(ctx, parent context.Context, runID, path string, rate int) error {
+	// Retry existing errors once. Later passes only claim newly staged uploads.
+	firstPass := true
 	after := ""
 	var failure error
 	for {
 		var p pending
 		err := h.db.QueryRow(ctx, `UPDATE cassetto_items SET sync_state='syncing',updated_at=now()
- WHERE id=(SELECT id FROM cassetto_items WHERE sync_state IN ('staged','error','syncing') AND id>coalesce(nullif($1,'')::uuid,'00000000-0000-0000-0000-000000000000') ORDER BY id LIMIT 1)
- RETURNING id::text,workspace_id::text,original_filename,local_rel_path,coalesce(taken_at,created_at)`, after).Scan(&p.ID, &p.Owner, &p.Name, &p.Local, &p.Date)
+ WHERE id=(SELECT id FROM cassetto_items WHERE sync_state IN ('staged','error','syncing')
+ AND ($2 OR sync_state='staged') AND id>coalesce(nullif($1,'')::uuid,'00000000-0000-0000-0000-000000000000') ORDER BY id LIMIT 1)
+ RETURNING id::text,workspace_id::text,original_filename,local_rel_path,coalesce(taken_at,created_at)`, after, firstPass).Scan(&p.ID, &p.Owner, &p.Name, &p.Local, &p.Date)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return failure
+			if after == "" {
+				return failure
+			}
+			after, firstPass = "", false
+			continue
 		}
 		if err != nil {
 			return err
@@ -259,7 +287,12 @@ func (h *Handler) syncItems(ctx, parent context.Context, path string, rate int) 
 				state, message = "staged", ""
 			}
 		}
-		if _, err = h.db.Exec(parent, "UPDATE cassetto_items SET sync_state=$2,last_error=$3,cloud_remote_path=$4,updated_at=now() WHERE id=$1", p.ID, state, message, remote); err != nil {
+		if _, err = h.db.Exec(parent, `WITH saved AS (
+            UPDATE cassetto_items SET sync_state=$2,last_error=$3,cloud_remote_path=$4,updated_at=now()
+            WHERE id=$1 RETURNING size_bytes,sync_state
+        )
+        UPDATE cassetto_sync_runs SET items_synced=items_synced+1,bytes_synced=bytes_synced+saved.size_bytes
+        FROM saved WHERE id=$5 AND saved.sync_state='synced'`, p.ID, state, message, remote, runID); err != nil {
 			return err
 		}
 	}

@@ -219,6 +219,12 @@ function Offload({
       setBatch(emptyBatch);
     }
     try {
+      const empty = files.find((file) => file.size === 0);
+      if (empty) {
+        setNotice(empty.name + ' is empty or offloaded to iCloud. Download the original and select the files again.');
+        onBusy(false);
+        return;
+      }
       const selected = files.reduce((n, f) => n + f.size, 0);
       const { staging_available_bytes: available } = await api<Summary>('summary');
       if (!mounted.current) return;

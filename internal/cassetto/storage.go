@@ -83,7 +83,12 @@ func New(ctx context.Context, db *pgxpool.Pool, secret string) (*Handler, error)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = db.Exec(ctx, `UPDATE cassetto_items SET sync_state='staged' WHERE sync_state='syncing'`); err != nil {
+	if _, err = db.Exec(ctx, `WITH interrupted AS (
+        UPDATE cassetto_sync_runs SET finished_at=now(),status='paused' WHERE status='running'
+    ), reset AS (
+        UPDATE cassetto_items SET sync_state='staged' WHERE sync_state='syncing'
+    )
+    UPDATE cassetto_ops_config SET last_sync_finished_at=now(),last_sync_status='paused' WHERE last_sync_status='running'`); err != nil {
 		return nil, err
 	}
 	go h.thumbnailWorker(ctx)
@@ -325,6 +330,10 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid file or album")
 		return
 	}
+	if n == 0 {
+		httpx.Error(w, 400, "empty file cannot be uploaded")
+		return
+	}
 	if tmp.Sync() != nil || tmp.Close() != nil {
 		httpx.Error(w, 507, "cannot persist file")
 		return
@@ -386,7 +395,8 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !duplicate && (mime == "image/jpeg" || mime == "image/png" || mime == "image/gif" || mime == "image/webp") {
+	if !duplicate && (mime == "image/jpeg" || mime == "image/png" || mime == "image/gif" || mime == "image/webp" ||
+		mime == "video/quicktime" || mime == "video/mp4" || mime == "video/webm" || mime == "video/x-m4v") {
 		h.queueThumb()
 	}
 	httpx.JSON(w, status, map[string]any{"duplicate": duplicate, "item": item})

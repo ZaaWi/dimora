@@ -218,7 +218,7 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 		t.Fatal("bad zip", err)
 	}
 	saved := false
-	op := func(method, path, body string, status int) {
+	op := func(method, path, body string, status int) []byte {
 		r := httptest.NewRequest(method, "http://ops/api/internal/cassetto/"+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer test")
 		r.Header.Set("Content-Type", "application/json")
@@ -230,8 +230,11 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 		if w.Code != status || strings.Contains(w.Body.String(), "photo.txt") || strings.Contains(w.Body.String(), "[cassetto-crypt]") {
 			t.Fatalf("ops %s: %d", path, w.Code)
 		}
+		return w.Body.Bytes()
 	}
-	op("GET", "status", "", 200)
+	if !bytes.Contains(op("GET", "status", "", 200), []byte(`"recent_runs":[]`)) {
+		t.Fatal("missing empty run history")
+	}
 	op("GET", "config", "", 200)
 	if _, err := pool.Exec(ctx, "UPDATE cassetto_ops_config SET encrypted_rclone_conf='sample'"); err != nil {
 		t.Fatal(err)
@@ -340,6 +343,28 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{"rclone_conf": conf, "hot_cache_cap_gb": 0})
 	op("PUT", "config", string(payload), 200)
 	op("GET", "config", "", 200)
+	// Stage a lower UUID after the first transfer, behind the worker's cursor.
+	if err := os.WriteFile(filepath.Join(dir, "late.bin"), []byte("late"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+        INSERT INTO cassetto_sync_runs(trigger,status,started_at,finished_at)
+        SELECT 'scheduled','ok',now()-i*interval '1 minute',now() FROM generate_series(1,100) i;
+        CREATE FUNCTION stage_late() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            INSERT INTO cassetto_items(id,workspace_id,original_filename,mime_type,media_kind,size_bytes,sha256,local_rel_path)
+            VALUES ('00000000-0000-0000-0000-000000000001',NEW.workspace_id,'late.txt','text/plain','document',4,'late','late.bin')
+            ON CONFLICT DO NOTHING;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER late_upload AFTER UPDATE ON cassetto_items FOR EACH ROW
+        WHEN (OLD.sync_state='syncing' AND NEW.sync_state='synced') EXECUTE FUNCTION stage_late()`); err != nil {
+		t.Fatal(err)
+	}
+	var items, size int
+	if err := pool.QueryRow(ctx, "SELECT count(*)+1,sum(size_bytes)+4 FROM cassetto_items WHERE sync_state='staged'").Scan(&items, &size); err != nil {
+		t.Fatal(err)
+	}
 	op("POST", "actions", `{"action":"sync_now"}`, 202)
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		var state string
@@ -353,6 +378,21 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 			t.Fatal("sync state", state)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	var history struct {
+		Runs []struct {
+			Trigger, Status string
+			Items           int        `json:"items_synced"`
+			Bytes           int        `json:"bytes_synced"`
+			Finished        *time.Time `json:"finished_at"`
+		} `json:"recent_runs"`
+	}
+	if err := json.Unmarshal(op("GET", "status", "", 200), &history); err != nil || len(history.Runs) != 100 {
+		t.Fatal("run retention", len(history.Runs), err)
+	}
+	run := history.Runs[0]
+	if run.Trigger != "manual" || run.Status != "ok" || run.Finished == nil || run.Items != items || run.Bytes != size || history.Runs[1].Trigger != "scheduled" {
+		t.Fatalf("expected one drained run of %d items and %d bytes, got %+v", items, size, run)
 	}
 	for _, operation := range []string{"thumb", "stream"} {
 		json.Unmarshal(call("POST", root+"tickets", alice, `{"op":"`+operation+`","target":"`+photoID+`"}`, 200).Body.Bytes(), &link)
@@ -374,5 +414,61 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	router.ServeHTTP(part, probe)
 	if part.Code != 206 || !bytes.Equal(part.Body.Bytes(), photo.Bytes()[1:3]) {
 		t.Fatal("cloud range")
+	}
+}
+
+func TestCassettoStartupVideoBackfill(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is unset")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool := migrationTestPool(t, ctx, dsn)
+	if err := db.Migrate(ctx, pool, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("CASSETTO_DATA_DIR", dir)
+	if b, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=320x240:duration=0.2", "-c:v", "mpeg4", "-f", "mov", filepath.Join(dir, "clip.bin")).CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	var id, owner string
+	if err := pool.QueryRow(ctx, `WITH member AS (
+        INSERT INTO users(username,password_hash) VALUES('tester','test') RETURNING id
+    ), workspace AS (
+        INSERT INTO workspaces(kind,owner_id) SELECT 'personal',id FROM member RETURNING id
+    )
+    INSERT INTO cassetto_items(workspace_id,original_filename,mime_type,media_kind,size_bytes,sha256,local_rel_path)
+    SELECT id,'clip.MOV','video/quicktime','video',1,'sample','clip.bin' FROM workspace
+    RETURNING id::text,workspace_id::text`).Scan(&id, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cassetto.New(ctx, pool, "test"); err != nil {
+		t.Fatal(err)
+	}
+	var rel string
+	for deadline := time.Now().Add(5 * time.Second); rel == ""; {
+		if err := pool.QueryRow(ctx, "SELECT thumb_rel_path FROM cassetto_items WHERE id=$1", id).Scan(&rel); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing startup poster")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if rel != filepath.Join("thumbs", owner, id+".jpg") {
+		t.Fatal(rel)
+	}
+	f, err := os.Open(filepath.Join(dir, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := jpeg.Decode(f); err != nil {
+		t.Fatal(err)
 	}
 }
