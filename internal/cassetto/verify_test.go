@@ -35,7 +35,7 @@ func TestAuditReconciliation(t *testing.T) {
 	fake := t.TempDir()
 	t.Setenv("PATH", fake)
 	if err := os.WriteFile(filepath.Join(fake, "rclone"), []byte(`#!/bin/sh
-test "$1" = cryptcheck && test "$3" = cassetto-crypt: || exit 2
+test "$1" = cryptcheck && test "$3" = cassetto-crypt:folder || exit 2
 for result in '=' '+' '*'; do
   IFS= read -r name || exit 2
   test -f "$2/$name" || exit 2
@@ -75,5 +75,22 @@ func TestAuditRequiresCompleteReport(t *testing.T) {
 	var a auditReport
 	if err := a.reconcile(map[string]string{"a": "id"}, "= a\n", nil); err != nil || a.Matched != 1 {
 		t.Fatal(err)
+	}
+}
+
+func TestAuditRetriesPartialBatch(t *testing.T) {
+	fake := t.TempDir()
+	t.Setenv("PATH", fake)
+	if err := os.WriteFile(filepath.Join(fake, "rclone"), []byte(`#!/bin/sh
+IFS= read -r first
+echo "= $first"
+if IFS= read -r second; then exit 1; fi
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := auditReport{Status: "ok"}
+	items := []auditItem{{ID: "a", Remote: "one"}, {ID: "b", Remote: "two"}}
+	if err := a.checkBatch(t.Context(), "conf", 1, "local", "remote", items); err != nil || a.Matched != 2 || a.Status != "ok" {
+		t.Fatal(err, a)
 	}
 }

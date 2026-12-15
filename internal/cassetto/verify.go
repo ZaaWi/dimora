@@ -3,9 +3,11 @@ package cassetto
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,8 +95,7 @@ func (h *Handler) auditItems(ctx context.Context, conf string, rate int, items [
 		return err
 	}
 	defer os.RemoveAll(dir)
-	paths := make(map[string]string)
-	var list strings.Builder
+	groups := make(map[string][]auditItem)
 	const remote = "cassetto-crypt:"
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
@@ -132,16 +133,53 @@ func (h *Handler) auditItems(ctx context.Context, conf string, rate int, items [
 		if err = os.Link(src, target); err != nil {
 			return err
 		}
-		paths[name] = item.ID
-		list.WriteString(name + "\n")
+		folder := filepath.Dir(name)
+		item.Remote = filepath.Base(name)
+		groups[folder] = append(groups[folder], item)
 	}
-	if len(paths) == 0 {
-		return nil
+	for folder, group := range groups {
+		for batch := range slices.Chunk(group, 32) {
+			if err := report.checkBatch(ctx, conf, rate, filepath.Join(dir, folder), remote+folder, batch); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Use the same directory and leaf pairing as transfer. Bound each listing and
+// retry an incomplete batch one file at a time without counting partial results.
+func (a *auditReport) checkBatch(ctx context.Context, conf string, rate int, dir, remote string, items []auditItem) error {
+	paths := make(map[string]string, len(items))
+	var list strings.Builder
+	for _, item := range items {
+		paths[item.Remote] = item.ID
+		list.WriteString(item.Remote + "\n")
 	}
 	cmd := command(ctx, conf, rate, "cryptcheck", dir, remote, "--one-way", "--combined", "-", "--files-from-raw", "-", "--checkers", "2", "--retries", "1")
 	cmd.Stdin = strings.NewReader(list.String())
 	output, err := cmd.Output()
-	return report.reconcile(paths, string(output), err)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var batch auditReport
+	if batch.reconcile(paths, string(output), err) != nil {
+		slog.Warn("Incomplete Cassetto cryptcheck", "items", len(items), "lines", strings.Count(string(output), "\n"), "unreported", len(paths), "matches", batch.Matched, "issues", len(batch.Issues), "failed", err != nil)
+		if len(items) == 1 || len(output) == 0 {
+			return invalidReport
+		}
+		for i := range items {
+			if err := a.checkBatch(ctx, conf, rate, dir, remote, items[i:i+1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	a.Matched += batch.Matched
+	for _, issue := range batch.Issues {
+		a.issue(issue.ID, issue.Kind)
+	}
+	return nil
 }
 
 func (h *Handler) verifyVault(w http.ResponseWriter, r *http.Request) {
