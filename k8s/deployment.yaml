@@ -32,7 +32,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: home-keep
-          image: ghcr.io/zaawi/dimora:8267fdd0c0e8bc6eccac2cbbd0acf9c9e97d6f2b
+          image: ghcr.io/zaawi/dimora:c6ba072fce64cdfc973553b375b8174bd23beac9
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
