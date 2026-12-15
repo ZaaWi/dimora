@@ -24,7 +24,7 @@ func TestVerifyVaultRoute(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
-		if w.Code != status || !Streaming(r) {
+		if w.Code != status || !Streaming(r) || IsUpload(r) {
 			t.Fatal(w.Code)
 		}
 	}

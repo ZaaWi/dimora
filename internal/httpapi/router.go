@@ -130,7 +130,9 @@ func New(options Options, accounts *auth.Handler, plants *botany.Handler, suppli
 		}
 		if options.Cassetto != nil && cassetto.Streaming(r) {
 			controller := http.NewResponseController(w)
-			if r.Method == http.MethodPost {
+			// A socket read timeout cancels the request context even when the
+			// body is empty. Only uploads renew an idle deadline while streaming.
+			if cassetto.IsUpload(r) {
 				_ = controller.SetReadDeadline(time.Now().Add(cassetto.UploadIdleTimeout))
 			} else {
 				_ = controller.SetReadDeadline(time.Time{})
