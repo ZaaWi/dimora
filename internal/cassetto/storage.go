@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -187,8 +190,48 @@ func (h *Handler) unlink(path string) error {
 
 func digest(dst io.Writer, src io.Reader) (string, int64, error) {
 	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, sum), src)
-	return fmt.Sprintf("%x", sum.Sum(nil)), n, err
+	n, err := io.Copy(dst, io.TeeReader(src, sum))
+	return hex.EncodeToString(sum.Sum(nil)), n, err
+}
+
+func (h *Handler) readableMedia(ctx context.Context, file *os.File, kind string) bool {
+	if kind != "photo" && kind != "video" {
+		return true
+	}
+	// Limit simultaneous decodes on the 768 MiB pod.
+	h.decode.Lock()
+	defer h.decode.Unlock()
+	if kind == "photo" {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return false
+		}
+		cfg, _, err := image.DecodeConfig(file)
+		if err == nil {
+			// A complete header can still precede a truncated pixel stream.
+			if cfg.Width < 1 || cfg.Height < 1 {
+				return false
+			}
+			// Above the thumbnail decoder budget, validate only the header.
+			if cfg.Width > 50_000_000/cfg.Height {
+				return true
+			}
+			if _, err = file.Seek(0, io.SeekStart); err != nil {
+				return false
+			}
+			_, _, err = image.Decode(file)
+			return err == nil
+		}
+		if !errors.Is(err, image.ErrFormat) {
+			return false
+		}
+	}
+	// Restrict demuxers and protocols so playlists cannot fetch other resources.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+		"-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mpeg,mpegts,flv,asf,ogg,heif,bmp_pipe,tiff_pipe",
+		"-i", file.Name(), "-map", "0:v:0", "-frames:v", "1", "-abort_on", "empty_output", "-f", "null", "-")
+	return cmd.Run() == nil
 }
 
 func classify(m string) string {
@@ -217,6 +260,14 @@ func (r uploadReader) Read(b []byte) (int, error) {
 }
 
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
+	var expected string
+	if values := r.Header.Values("X-File-Sha256"); len(values) > 0 {
+		expected = strings.ToLower(values[0])
+		if _, err := hex.DecodeString(expected); len(values) != 1 || len(expected) != sha256.Size*2 || err != nil {
+			httpx.Error(w, 400, "invalid X-File-Sha256")
+			return
+		}
+	}
 	// Bound concurrent streams and their 256 KiB write buffers.
 	select {
 	case h.uploads <- struct{}{}:
@@ -266,10 +317,12 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			reader := bufio.NewReader(part)
 			head, _ := reader.Peek(512)
 			mime = http.DetectContentType(head)
-			if mime == "application/octet-stream" || mime == "application/zip" {
-				if hint := p.Header.Get("Content-Type"); hint != "" {
-					mime = hint
-				}
+			hint := strings.ToLower(strings.TrimSpace(strings.SplitN(p.Header.Get("Content-Type"), ";", 2)[0]))
+			// A truncated media header may sniff as plain text.
+			hintedMedia := classify(hint) == "photo" || classify(hint) == "video"
+			detectedMedia := classify(mime) == "photo" || classify(mime) == "video"
+			if hint != "" && (mime == "application/octet-stream" || mime == "application/zip" || (hintedMedia && !detectedMedia)) {
+				mime = hint
 			}
 			out := bufio.NewWriterSize(guarded{h, tmp}, 256<<10)
 			sum, n, e = digest(out, reader)
@@ -330,8 +383,16 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid file or album")
 		return
 	}
+	if expected != "" && sum != expected {
+		httpx.Error(w, 422, "upload checksum mismatch — file corrupted in transit")
+		return
+	}
 	if n == 0 {
 		httpx.Error(w, 400, "empty file cannot be uploaded")
+		return
+	}
+	if !h.readableMedia(r.Context(), tmp, classify(mime)) {
+		httpx.Error(w, 422, "truncated or unreadable media")
 		return
 	}
 	if tmp.Sync() != nil || tmp.Close() != nil {

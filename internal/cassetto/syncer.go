@@ -96,20 +96,16 @@ func (h *Handler) withConfig(c config, run func(string) error) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp("/tmp", "cassetto-rclone-*.conf")
+	dir, err := os.MkdirTemp("/tmp", "cassetto-rclone-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(raw)
-	closeErr := f.Close()
-	if err != nil {
+	defer os.RemoveAll(dir) // Includes any token-refresh backups.
+	path := filepath.Join(dir, "rclone.conf")
+	if err = os.WriteFile(path, raw, 0600); err != nil {
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return run(f.Name())
+	return run(path)
 }
 
 func command(ctx context.Context, path string, rate int, args ...string) *exec.Cmd {

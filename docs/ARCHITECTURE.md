@@ -89,7 +89,7 @@ List files with `GET items` using `page`, `page_size` (36 by default, maximum 10
 
 `GET tags` lists tags by item count, then alphabetically. Rename a tag with `PATCH tags/{tag}` and `{"tag":"travel"}`. Matching tags combine. `DELETE tags/{tag}` removes the tag from every item in your library without deleting files.
 
-Upload one multipart `file` per request to `upload` or `items/upload`. Optional fields are `album_id`, RFC 3339 `taken_at`, comma-separated `tags` and `note`. Use `PATCH items/{id}` to save a tag array and note together and receive the updated item. Use `POST items/batch-tags` with `item_ids` (1–100), `add` and `remove` arrays. A 201 means a local original and metadata have been saved. A 200 with `duplicate` means that workspace already holds the digest. Keep important originals until the cloud copy is confirmed. The gallery uses JPEG previews up to 360 pixels for JPEG, PNG, GIF and WebP input up to 50 megapixels. Other formats retain their originals and use a type indicator. Deleting a vault item removes the index and local files. Existing encrypted remote objects remain on the provider.
+Upload one multipart `file` per request to `upload` or `items/upload`. The browser sends the lowercase SHA-256 of the file in `X-File-Sha256`. Older clients can omit it. Invalid digest syntax returns 400. A mismatch or unreadable media returns 422. Images over 50 megapixels receive a header check only. Video validation decodes one frame. Optional fields are `album_id`, RFC 3339 `taken_at`, comma-separated `tags` and `note`. Use `PATCH items/{id}` to save a tag array and note together and receive the updated item. Use `POST items/batch-tags` with `item_ids` (1–100), `add` and `remove` arrays. A 201 means a local original and metadata have been saved. A 200 with `duplicate` means that workspace already holds the digest. Keep important originals until the cloud copy is confirmed. The gallery uses JPEG previews up to 360 pixels for JPEG, PNG, GIF and WebP input up to 50 megapixels. Other formats retain their originals and use a type indicator. Deleting a vault item removes the index and local files. Existing encrypted remote objects remain on the provider.
 
 The single replica uses a 40 GiB local-path volume. Keep `CASSETTO_PVC_BYTES` aligned with the claim if resizing. Uploads stop at 85% usage. During sync, Cassetto makes space for new uploads by keeping up to 70% of the cache budget in use when possible. Only files with verified cloud backups can lose their local copy. The worker retries staged and failed transfers once per minute within the configured window and cancels scheduled transfers at the end. Explicit reads, connection tests and manual sync can use LTE outside that window.
 
@@ -99,7 +99,8 @@ Use the internal Service host and the shared bearer token from the two strict-sc
 
 | Method and path | Behaviour |
 | --- | --- |
-| `GET status` | Aggregate counts, byte budgets, policy and last run |
+| `GET status` | Aggregate counts, byte budgets, policy, last run, `last_verify_at`, `last_verify_status` and `last_verify_summary` |
+| `POST verify` | Synchronous one-way cryptcheck of `synced` originals against the encrypted remote. Returns counts and item IDs. Evicted `cloud_only` files lack local originals and are excluded. An incomplete report returns 502 and preserves the last completed result. |
 | `GET config` | Policy without credentials |
 | `PUT config` | Partial updates to `sync_enabled`, `cloud_connected`, `timezone`, `window_start`, `window_end`, `bwlimit_kbps`, `hot_cache_cap_gb` and optional write-only remote configuration |
 | `POST actions` | Set `action` to `test_remote`, `sync_now` or `evict_cache`. Queued actions return 202. |

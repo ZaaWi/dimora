@@ -61,7 +61,7 @@ func native(r *http.Request) bool {
 }
 
 func Streaming(r *http.Request) bool {
-	return native(r) || (r.Method == "POST" && (r.URL.Path == base+"items/upload" || r.URL.Path == base+"upload"))
+	return native(r) || (r.Method == "POST" && (r.URL.Path == ops+"verify" || r.URL.Path == base+"items/upload" || r.URL.Path == base+"upload"))
 }
 
 func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {

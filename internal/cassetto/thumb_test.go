@@ -20,6 +20,14 @@ func TestVideoThumb(t *testing.T) {
 			if b, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=640x320:duration="+duration, "-c:v", "mpeg4", "-f", "mov", src).CombinedOutput(); err != nil {
 				t.Fatal(err, string(b))
 			}
+			clip, err := os.Open(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clip.Close()
+			if !h.readableMedia(t.Context(), clip, "video") {
+				t.Fatal("valid movie rejected")
+			}
 			f, err := os.CreateTemp(filepath.Join(h.dir, "tmp"), "thumb-")
 			if err != nil {
 				t.Fatal(err)

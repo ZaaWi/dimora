@@ -20,7 +20,7 @@ type Handler struct {
 	secret                 []byte
 	hosts                  []string
 	files                  sync.RWMutex
-	disk                   sync.Mutex
+	disk, decode, audit    sync.Mutex
 	used, staged, capacity int64
 	pending                int64 // reserved writes that Statfs may not reflect yet
 	uploads, thumbs        chan struct{}

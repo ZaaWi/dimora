@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { currentUserID, fileSize, request } from '../api';
 import { LockIcon, Modal, View, errorMessage, useApp } from '../ui';
+import { fileSHA256 } from '../sha256';
 import './cassetto.css';
 
 const root = '/api/v1/cassetto/';
@@ -99,6 +100,7 @@ const uploadErrors: Record<number, string> = {
 
 function upload(
   file: File,
+  checksum: string,
   tags: string,
   note: string,
   userID: string,
@@ -108,6 +110,7 @@ function upload(
   return new Promise<boolean>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', root + 'upload', true);
+    xhr.setRequestHeader('X-File-Sha256', checksum);
     xhr.setRequestHeader('X-User-ID', userID);
     xhr.setRequestHeader('X-Workspace', 'personal');
     const data = new FormData();
@@ -259,10 +262,14 @@ function Offload({
       }
       const name = files[i].name;
       const state = { name, count: offset + files.length, done: offset + i, duplicate, percent: 0, error: '' };
-      setBatch(state);
+      setBatch({ ...state, name: 'Checking ' + name });
       try {
+        const checksum = await fileSHA256(files[i], () => mounted.current);
+        if (!mounted.current) return;
+        if (currentUserID() !== userID) throw new Error('Sign-in changed');
+        setBatch(state);
         if (
-          await upload(files[i], uploadTags, uploadNote, userID, activeXhrRef, (percent) =>
+          await upload(files[i], checksum, uploadTags, uploadNote, userID, activeXhrRef, (percent) =>
             setBatch({ ...state, percent }),
           )
         )

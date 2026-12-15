@@ -68,6 +68,7 @@ func (h *Handler) registerOps(api *http.ServeMux) {
 	m.HandleFunc("GET "+ops+"status", h.status)
 	m.HandleFunc("GET "+ops+"config", h.settings)
 	m.HandleFunc("PUT "+ops+"config", h.settings)
+	m.HandleFunc("POST "+ops+"verify", h.verifyVault)
 	m.HandleFunc("POST "+ops+"actions", h.action)
 	api.HandleFunc(ops, func(w http.ResponseWriter, r *http.Request) {
 		if !h.OpsHost(r) || h.token == "" || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.token)) != 1 {
@@ -143,7 +144,7 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
-	data, err := one(r.Context(), h.db, `SELECT cloud_connected,sync_enabled,timezone,window_start,window_end,bwlimit_kbps,hot_cache_cap_bytes,coalesce(octet_length(encrypted_rclone_conf),0)>0 AS has_saved_remote,last_sync_started_at,last_sync_finished_at,last_sync_status,last_sync_error,
+	data, err := one(r.Context(), h.db, `SELECT cloud_connected,sync_enabled,timezone,window_start,window_end,bwlimit_kbps,hot_cache_cap_bytes,coalesce(octet_length(encrypted_rclone_conf),0)>0 AS has_saved_remote,last_sync_started_at,last_sync_finished_at,last_sync_status,last_sync_error,last_verify_at,last_verify_status,last_verify_summary,
  (SELECT coalesce(jsonb_agg(r ORDER BY started_at DESC,id DESC),'[]'::jsonb) FROM cassetto_sync_runs r) recent_runs,
  (SELECT count(*) FROM cassetto_items WHERE sync_state='staged') staged,
  (SELECT min(created_at) FROM cassetto_items WHERE sync_state='staged') oldest_staged_at,

@@ -1,7 +1,12 @@
 package cassetto
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -197,5 +202,44 @@ func TestEmptyUpload(t *testing.T) {
 	}
 	if files, err := os.ReadDir(filepath.Join(h.dir, "tmp")); err != nil || len(files) != 0 {
 		t.Fatal(files, err)
+	}
+}
+
+func TestUploadIntegrity(t *testing.T) {
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+		t.Fatal(err)
+	}
+	truncated := pngData.String()[:pngData.Len()-10]
+	valid := fmt.Sprintf("%x", sha256.Sum256([]byte(truncated)))
+	for _, tc := range []struct {
+		name, body, mime, header string
+		status                   int
+		message                  string
+	}{
+		{"invalid", "abc", "text/plain", strings.Repeat("g", 64), 400, "invalid X-File-Sha256"},
+		{"empty header", "abc", "text/plain", "", 400, "invalid X-File-Sha256"},
+		{"mismatch", "abc", "text/plain", strings.Repeat("0", 64), 422, "upload checksum mismatch — file corrupted in transit"},
+		{"matching digest reaches image validation", truncated, "image/png", valid, 422, "truncated or unreadable media"},
+		{"uppercase", truncated, "image/png", strings.ToUpper(valid), 422, "truncated or unreadable media"},
+		{"truncated movie", "broken", "video/mp4", "absent", 422, "truncated or unreadable media"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := uploadHandler(t)
+			start := strings.TrimSuffix(fileStart, "\r\n") + "Content-Type: " + tc.mime + "\r\n\r\n"
+			r := httptest.NewRequest("POST", base+"upload", strings.NewReader(start+tc.body+"\r\n--test--\r\n"))
+			r.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+			if tc.header != "absent" {
+				r.Header.Set("X-File-Sha256", tc.header)
+			}
+			w := httptest.NewRecorder()
+			h.upload(w, r)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.message) {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			if files, err := os.ReadDir(filepath.Join(h.dir, "tmp")); err != nil || len(files) != 0 || h.used != 0 || h.staged != 0 {
+				t.Fatal("leaked upload", files, err)
+			}
+		})
 	}
 }

@@ -43,7 +43,9 @@ func (h *Handler) thumbnailWorker(ctx context.Context) {
 				break
 			}
 			after = id
+			h.decode.Lock()
 			h.thumbnail(ctx, id, owner, local, kind)
+			h.decode.Unlock()
 		}
 	}
 }

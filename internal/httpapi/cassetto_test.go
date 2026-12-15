@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -83,6 +84,7 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 		m.Close()
 		r := httptest.NewRequest("POST", "http://home-keep.pi"+root+"upload", &b)
 		r.Header.Set("Content-Type", m.FormDataContentType())
+		r.Header.Set("X-File-Sha256", fmt.Sprintf("%x", sha256.Sum256([]byte(value))))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
@@ -235,6 +237,7 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	if !bytes.Contains(op("GET", "status", "", 200), []byte(`"recent_runs":[]`)) {
 		t.Fatal("missing empty run history")
 	}
+	op("POST", "verify", "", 503)
 	op("GET", "config", "", 200)
 	if _, err := pool.Exec(ctx, "UPDATE cassetto_ops_config SET encrypted_rclone_conf='sample'"); err != nil {
 		t.Fatal(err)
@@ -415,6 +418,23 @@ func TestPostgresCassettoDedupIsolationAndLRU(t *testing.T) {
 	if part.Code != 206 || !bytes.Equal(part.Body.Bytes(), photo.Bytes()[1:3]) {
 		t.Fatal("cloud range")
 	}
+	// Rehydrate one original for a real cryptcheck against the local crypt remote.
+	op("PUT", "config", `{"hot_cache_cap_gb":1}`, 200)
+	if err := os.WriteFile(filepath.Join(dir, "restored.bin"), photo.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE cassetto_items SET sync_state='synced',local_rel_path='restored.bin' WHERE id=$1", photoID); err != nil {
+		t.Fatal(err)
+	}
+	result := op("POST", "verify", "", 200)
+	if !bytes.Contains(result, []byte(`"status":"ok"`)) || !bytes.Contains(result, []byte(`"matched_items":1`)) || !bytes.Contains(result, []byte(`"checked_items":1`)) {
+		t.Fatal("invalid audit totals")
+	}
+	status := op("GET", "status", "", 200)
+	if !bytes.Contains(status, []byte(`"last_verify_status":"ok"`)) || !bytes.Contains(status, []byte(`"last_verify_summary":{`)) {
+		t.Fatal("missing audit summary")
+	}
+
 }
 
 func TestCassettoStartupVideoBackfill(t *testing.T) {
