@@ -136,7 +136,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 8px 0;
+  padding: 6px 0 2px;
 }
 .cas-file input {
   width: 21px;
@@ -209,22 +209,27 @@
   border-radius: 8px;
 }
 .cas-kind { left: 6px; right: auto; }
-.cas-name {
+.cas-name,
+.cas-meta {
   display: -webkit-flex;
   display: flex;
   -webkit-align-items: center;
   align-items: center;
 }
-.cas-name span, .cas-name input {
+.cas-name input {
   -webkit-flex: none;
   flex: none;
 }
-.cas-name span {
-  margin-left: 5px;
+.cas-meta {
+  white-space: nowrap;
+  line-height: 18px;
+  color: #667085;
   color: var(--muted);
   font-size: 12px;
 }
-.cas-name .cas-icon { width: 14px; height: 14px; margin-right: 2px; }
+.cas-meta span:first-child { margin-right: auto; }
+.cas-meta span + span { margin-left: 5px; }
+.cas-meta .cas-icon { width: 14px; height: 14px; margin-right: 2px; }
 @media (max-width: 640px) {
   .cas-strip > * {
     -webkit-flex: 1 1 0%;

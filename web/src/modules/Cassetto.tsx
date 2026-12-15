@@ -1123,6 +1123,9 @@ function Gallery() {
                     <button title={item.original_filename} onClick={activate}>
                       {item.original_filename}
                     </button>
+                  </div>
+                  <div className="cas-meta">
+                    <span>{fileSize(item.size_bytes)}</span>
                     {!!item.tags.length && (
                       <span title={item.tags.join(', ')} aria-label={item.tags.length + ' tags'}>
                         <Icon name="tag" />
